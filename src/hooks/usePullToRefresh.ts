@@ -6,15 +6,20 @@ interface PullToRefreshOptions {
   threshold?: number;
 }
 
+/**
+ * Strict top-only pull-to-refresh that NEVER fires during normal scrolling
+ * and avoids per-pixel React re-renders unless the user deliberately pulls down from scrollY === 0.
+ */
 export function usePullToRefresh({
   enabled,
   onRefresh,
-  threshold = 72,
+  threshold = 88,
 }: PullToRefreshOptions) {
   const [pullDistance, setPullDistance] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
   const startYRef = useRef<number | null>(null);
+  const startXRef = useRef<number | null>(null);
   const pullRef = useRef(0);
   const refreshingRef = useRef(false);
   const onRefreshRef = useRef(onRefresh);
@@ -28,33 +33,54 @@ export function usePullToRefresh({
 
     const onTouchStart = (e: TouchEvent) => {
       if (refreshingRef.current || e.touches.length !== 1) return;
-      if (window.scrollY > 4) return;
+      // Only arm pull-to-refresh when strictly at the very top of the page
+      if (window.scrollY > 0) {
+        startYRef.current = null;
+        return;
+      }
       startYRef.current = e.touches[0].clientY;
+      startXRef.current = e.touches[0].clientX;
       pullRef.current = 0;
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (startYRef.current === null || refreshingRef.current) return;
-      if (window.scrollY > 4) {
+      if (startYRef.current === null || startXRef.current === null || refreshingRef.current) return;
+      if (window.scrollY > 0) {
         startYRef.current = null;
-        pullRef.current = 0;
-        setPullDistance(0);
+        startXRef.current = null;
+        if (pullRef.current !== 0) {
+          pullRef.current = 0;
+          setPullDistance(0);
+        }
         return;
       }
-      const delta = e.touches[0].clientY - startYRef.current;
-      if (delta > 12) {
-        const damped = Math.min(110, Math.round((delta - 12) * 0.52));
-        pullRef.current = damped;
-        setPullDistance(damped);
-      } else {
-        pullRef.current = 0;
-        setPullDistance(0);
+
+      const deltaY = e.touches[0].clientY - startYRef.current;
+      const deltaX = Math.abs(e.touches[0].clientX - startXRef.current);
+
+      // Ignore horizontal swipes (e.g. category bar) or upward scrolls
+      if (deltaY <= 0 || deltaX > deltaY) {
+        if (pullRef.current !== 0) {
+          pullRef.current = 0;
+          setPullDistance(0);
+        }
+        return;
+      }
+
+      // Require deliberate 36px downward pull before activating indicator (quantized to 8px steps)
+      if (deltaY > 36) {
+        const damped = Math.min(112, Math.round(((deltaY - 36) * 0.5) / 8) * 8);
+        if (pullRef.current !== damped) {
+          pullRef.current = damped;
+          setPullDistance(damped);
+        }
       }
     };
 
     const onTouchEnd = () => {
       if (startYRef.current === null) return;
       startYRef.current = null;
+      startXRef.current = null;
 
       if (pullRef.current >= threshold && !refreshingRef.current) {
         refreshingRef.current = true;
@@ -67,9 +93,9 @@ export function usePullToRefresh({
               refreshingRef.current = false;
               setRefreshing(false);
               setPullDistance(0);
-            }, 320);
+            }, 300);
           });
-      } else {
+      } else if (pullRef.current !== 0) {
         pullRef.current = 0;
         setPullDistance(0);
       }

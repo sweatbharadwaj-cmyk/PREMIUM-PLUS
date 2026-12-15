@@ -24,6 +24,8 @@ import {
   SkipForward,
   Sparkles,
   Sun,
+  ThumbsDown,
+  ThumbsUp,
   Timer,
   Unlock,
   Volume2,
@@ -31,6 +33,11 @@ import {
   X,
 } from 'lucide-react';
 import type { SponsorSegment, VideoChapter, VideoItem } from '../data/videos';
+import {
+  computeLikeRatioPercent,
+  formatCompactCount,
+  type RydVoteSummary,
+} from '../lib/nativeExtras';
 import {
   setScreenWakeLock,
   syncOsMediaSession,
@@ -78,6 +85,8 @@ interface MxVideoPlayerProps {
   onListenAudio?: (video: VideoItem, startSec?: number) => void;
   onToggleQueue?: (video: VideoItem) => void;
   inQueue?: boolean;
+  isSubscribed?: boolean;
+  onToggleSubscribe?: (video: VideoItem) => void;
   onNotInterested?: (video: VideoItem) => void;
   onBlockChannel?: (channel: string) => void;
   onBack: () => void;
@@ -168,6 +177,8 @@ export function MxVideoPlayer({
   loadingMoreRelated = false,
   onOpenThemeStudio,
   activeThemeName,
+  isSubscribed = false,
+  onToggleSubscribe,
 }: MxVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const relatedSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -288,6 +299,35 @@ export function MxVideoPlayer({
 
   const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
   const [chapters, setChapters] = useState<VideoChapter[]>([]);
+  const [rydStats, setRydStats] = useState<RydVoteSummary | null>(null);
+  const [deArrowTitle, setDeArrowTitle] = useState<string | null>(null);
+  const [useDeArrowTitle, setUseDeArrowTitle] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRydStats(null);
+    setDeArrowTitle(null);
+    const vid = video.id;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) return;
+
+    fetch(`/api/youtube/ryd?videoId=${encodeURIComponent(vid)}`)
+      .then((r) => r.json() as Promise<RydVoteSummary>)
+      .then((data) => {
+        if (!cancelled && data?.available) setRydStats(data);
+      })
+      .catch(() => undefined);
+
+    fetch(`/api/youtube/dearrow?videoId=${encodeURIComponent(vid)}`)
+      .then((r) => r.json() as Promise<{ available?: boolean; title?: string | null }>)
+      .then((data) => {
+        if (!cancelled && data?.available && data.title) setDeArrowTitle(data.title);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [video.id]);
 
   // Bottom-bar YouTube controls state (Quality, Speed, CC, Audio, Settings, Copy Link)
   const [openMenu, setOpenMenu] = useState<BottomSheetMenu>(null);
@@ -2816,10 +2856,22 @@ export function MxVideoPlayer({
                 isLive={isLiveStream}
               />
               <div className="min-w-0 flex-1">
-                <h1 className="text-[15px] sm:text-[17px] font-semibold text-[#0F172A] leading-snug line-clamp-2">
-                  {video.title}
-                </h1>
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-700 mt-0.5">
+                <div className="flex items-start gap-2">
+                  <h1 className="text-[15px] sm:text-[17px] font-semibold text-[#0F172A] leading-snug line-clamp-2 flex-1">
+                    {deArrowTitle && useDeArrowTitle ? deArrowTitle : video.title}
+                  </h1>
+                  {deArrowTitle && (
+                    <button
+                      type="button"
+                      onClick={() => setUseDeArrowTitle((v) => !v)}
+                      className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100/80 text-sky-900 border border-sky-300/70 hover:bg-sky-200/80 transition-colors"
+                      title={useDeArrowTitle ? 'Showing DeArrow clean title · Tap for original' : 'Showing original title · Tap for DeArrow'}
+                    >
+                      {useDeArrowTitle ? 'DeArrow' : 'Original'}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-700 mt-0.5">
                   <span className="truncate">{video.channel}</span>
                   {isLiveStream && (
                     <span className="inline-flex items-center gap-1 text-rose-700 font-semibold text-[10.5px] shrink-0">
@@ -2827,10 +2879,51 @@ export function MxVideoPlayer({
                       LIVE
                     </span>
                   )}
+                  {rydStats?.available && (
+                    <span
+                      className="inline-flex items-center gap-2 text-[11px] font-mono font-bold text-slate-800 shrink-0"
+                      title="Return YouTube Dislike live community vote ratio"
+                    >
+                      <span className="inline-flex items-center gap-1 text-emerald-800">
+                        <ThumbsUp className="w-3 h-3" />
+                        {formatCompactCount(rydStats.likes)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-rose-700">
+                        <ThumbsDown className="w-3 h-3" />
+                        {formatCompactCount(rydStats.dislikes)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-slate-700">
+                        <span className="w-10 h-1.5 rounded-full bg-rose-300/70 overflow-hidden inline-block">
+                          <span
+                            className="block h-full bg-emerald-600 rounded-full"
+                            style={{
+                              width: `${computeLikeRatioPercent(rydStats.likes, rydStats.dislikes)}%`,
+                            }}
+                          />
+                        </span>
+                        {computeLikeRatioPercent(rydStats.likes, rydStats.dislikes)}%
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {onToggleSubscribe && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleSubscribe(video)}
+                    className={`h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                      isSubscribed
+                        ? 'bg-slate-200/90 hover:bg-slate-300/90 text-slate-900'
+                        : 'bg-red-600 hover:bg-red-700 text-white'
+                    }`}
+                    aria-label={isSubscribed ? `Unsubscribe from ${video.channel}` : `Subscribe to ${video.channel}`}
+                  >
+                    {isSubscribed ? <Check className="w-3.5 h-3.5" /> : null}
+                    <span>{isSubscribed ? 'Subscribed' : 'Subscribe'}</span>
+                  </button>
+                )}
                 {onOpenThemeStudio && (
                   <button
                     type="button"

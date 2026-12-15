@@ -3,26 +3,30 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowDown,
   ArrowRight,
+  Bell,
+  FileUp,
   Home,
   Loader2,
   Mic,
   MicOff,
+  Moon,
   Music,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
   SkipForward,
   WifiOff,
   X,
 } from 'lucide-react';
-import { FmRadioReceiverIcon, OfflinePlayerIcon } from './components/AppIcons';
+import { FmRadioReceiverIcon } from './components/AppIcons';
 import { BottomSearchSheet, type SearchTargetMode } from './components/BottomSearchSheet';
 import { BrandLogo } from './components/BrandLogo';
 import { CategoryLogo } from './components/CategoryLogos';
 import { MxVideoPlayer } from './components/MxVideoPlayer';
-import { OfflineMusicView } from './components/OfflineMusicView';
 import { RadioHubView } from './components/RadioHubView';
+import { SubscriptionsModal } from './components/SubscriptionsModal';
 import { ThemeStudioModal } from './components/ThemeStudioModal';
 import { VideoCard } from './components/VideoCard';
 import {
@@ -66,9 +70,19 @@ import {
 import {
   auth,
   formatGoogleAuthError,
+  hasFirestoreDatabase,
   signInWithGoogleAccount,
   signOutGoogleAccount,
 } from './lib/firebase';
+import { prewarmThumbnails } from './lib/thumbnailCache';
+import {
+  isChannelSubscribed,
+  loadSubscribedChannels,
+  removeSubscribedChannel,
+  saveSubscribedChannels,
+  upsertSubscribedChannel,
+  type SubscribedChannel,
+} from './lib/subscriptionsStore';
 import { syncOsMediaSession, syncOsMediaSessionPosition } from './lib/mediaSession';
 import {
   DEFAULT_INTEREST_PROFILE,
@@ -89,6 +103,12 @@ import {
 } from './lib/speechSearch';
 import { sortVideosByRecency } from './lib/videoRecency';
 import {
+  appendUniqueStable,
+  consumeBufferedItems,
+  filterStableVideos,
+  shouldTriggerScrollAppend,
+} from './lib/feedBuffer';
+import {
   moveFavoriteStation,
   promoteFavoriteToTop,
   reorderFavoriteStations,
@@ -100,11 +120,7 @@ import {
   type YTPlayerInstance,
 } from './lib/ytApi';
 
-type ActiveView = 'home' | 'music' | 'radio' | 'offline' | 'watch';
-
-function renderHomeCategoryIcon(cat: string) {
-  return <CategoryLogo category={cat} className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 relative z-10" />;
-}
+type ActiveView = 'home' | 'music' | 'radio' | 'watch';
 
 function shortHomeCategoryLabel(cat: string): string {
   if (cat === 'Tech & Mobile') return 'Tech';
@@ -121,6 +137,7 @@ interface ApiMediaPayload {
   id: string;
   title: string;
   channel: string;
+  channelId?: string;
   channelAvatar?: string;
   views: string;
   publishedAt: string;
@@ -176,6 +193,7 @@ function mapApiItems(items: ApiMediaPayload[], defaultKind: 'video' | 'music'): 
     id: item.id,
     title: item.title,
     channel: item.channel,
+    channelId: item.channelId,
     channelInitials: makeChannelInitials(item.channel),
     channelAccent: makeChannelAccent(item.channel),
     channelAvatar: item.channelAvatar,
@@ -219,6 +237,10 @@ export default function App() {
     readJson<boolean>(STORAGE_KEYS.themeAutoCycle, false)
   );
   const [themeStudioOpen, setThemeStudioOpen] = useState(false);
+  // ReVanced Extended (RVX) 1-Tap True AMOLED #000000 Pitch Black Mode
+  const [oledBlack, setOledBlack] = useState<boolean>(() =>
+    readJson<boolean>('pp_oled_pitch_black_v1', false)
+  );
 
   // YT Music Access Mode: Guest Mode (instant play) vs Sign-In Mode (requires Google/YouTube login to play, unlimited scroll free)
   const [musicAccessMode, setMusicAccessMode] = useState<MusicPlaybackAccessMode>(() =>
@@ -235,23 +257,36 @@ export default function App() {
       localStorage.setItem(STORAGE_KEYS.themeId, JSON.stringify(selectedThemeId));
       localStorage.setItem(STORAGE_KEYS.themeAutoCycle, JSON.stringify(themeAutoCycle));
       localStorage.setItem(STORAGE_KEYS.musicAccessMode, JSON.stringify(musicAccessMode));
+      localStorage.setItem('pp_oled_pitch_black_v1', JSON.stringify(oledBlack));
     } catch {
       // Ignore storage quota
     }
-  }, [selectedThemeId, themeAutoCycle, musicAccessMode]);
+  }, [selectedThemeId, themeAutoCycle, musicAccessMode, oledBlack]);
 
-  // Apply chosen 132+ Transparent Global Theme to ENTIRE page background, glass surfaces & dark/light text contrast
+  // Apply chosen 132+ Transparent Global Theme OR RVX True OLED Pitch Black (#000000)
   useEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty('--app-bg-color', activeTheme.pageBgColor);
-    root.style.setProperty('--app-bg-image', activeTheme.pageBg);
-    root.style.setProperty('--app-glass-bg', activeTheme.glassBg);
-    root.style.setProperty('--app-glass-border', activeTheme.glassBorder);
-    root.style.setProperty('--app-glass-active-bg', activeTheme.glassActiveBg);
-    root.style.setProperty('--app-glass-active-border', activeTheme.glassActiveBorder);
-    root.style.setProperty('--app-glass-active-glow', activeTheme.glassActiveGlow);
-    root.classList.toggle('app-theme-dark', activeTheme.isDark);
-  }, [activeTheme]);
+    if (oledBlack) {
+      root.style.setProperty('--app-bg-color', '#000000');
+      root.style.setProperty('--app-bg-image', 'none');
+      root.style.setProperty('--app-glass-bg', 'rgba(12, 12, 14, 0.92)');
+      root.style.setProperty('--app-glass-border', 'rgba(255, 255, 255, 0.16)');
+      root.style.setProperty('--app-glass-active-bg', 'rgba(24, 24, 28, 0.96)');
+      root.style.setProperty('--app-glass-active-border', 'rgba(56, 189, 248, 0.85)');
+      root.style.setProperty('--app-glass-active-glow', '0 8px 22px -6px rgba(56, 189, 248, 0.45)');
+      root.classList.add('app-theme-dark', 'app-oled-black');
+    } else {
+      root.style.setProperty('--app-bg-color', activeTheme.pageBgColor);
+      root.style.setProperty('--app-bg-image', activeTheme.pageBg);
+      root.style.setProperty('--app-glass-bg', activeTheme.glassBg);
+      root.style.setProperty('--app-glass-border', activeTheme.glassBorder);
+      root.style.setProperty('--app-glass-active-bg', activeTheme.glassActiveBg);
+      root.style.setProperty('--app-glass-active-border', activeTheme.glassActiveBorder);
+      root.style.setProperty('--app-glass-active-glow', activeTheme.glassActiveGlow);
+      root.classList.toggle('app-theme-dark', activeTheme.isDark);
+      root.classList.remove('app-oled-black');
+    }
+  }, [activeTheme, oledBlack]);
 
   // Optional smooth auto-cycling across all 120+ themes when user enables Auto-Cycle
   useEffect(() => {
@@ -312,7 +347,6 @@ export default function App() {
   const topSearchInputRef = useRef<HTMLInputElement | null>(null);
   const topRecognitionRef = useRef<SpeechRecognitionController | null>(null);
   const speechSupported = useMemo(() => isSpeechRecognitionSupported(), []);
-  const [offlineRescanTrigger, setOfflineRescanTrigger] = useState(0);
 
   const [videoSearchQuery, setVideoSearchQuery] = useState('');
   const [videoSearchRawQuery, setVideoSearchRawQuery] = useState('');
@@ -341,6 +375,16 @@ export default function App() {
   const [musicDuration, setMusicDuration] = useState(0);
   const [musicRepeat, setMusicRepeat] = useState(false);
   const [musicShuffle, setMusicShuffle] = useState(false);
+  const [musicPlaybackRate, setMusicPlaybackRate] = useState(1);
+
+  const handleChangeMusicPlaybackRate = useCallback((rate: number) => {
+    setMusicPlaybackRate(rate);
+    try {
+      musicPlayerRef.current?.setPlaybackRate?.(rate);
+    } catch {
+      // Ignore if player not initialized yet
+    }
+  }, []);
 
   const musicMountRef = useRef<HTMLDivElement | null>(null);
   const musicPlayerRef = useRef<YTPlayerInstance | null>(null);
@@ -357,9 +401,8 @@ export default function App() {
   musicPlayingRef.current = musicPlaying;
   musicTrackTitleRef.current = activeMusicTrack?.title ?? '';
 
-  // Mobile scroll-only floating crystal orbs (ZERO permanent bottom bar)
-  const [navVisible, setNavVisible] = useState(false);
-  const scrollHideTimerRef = useRef<number | null>(null);
+  // Always-stable bottom dock visibility (zero scroll-frame setState storms)
+  const showBottomNav = !isVideoFullscreen && !(activeView === 'watch' && !videoMinimized);
 
   // Subtle crystal feedback toast
   const [appToast, setAppToast] = useState<string | null>(null);
@@ -390,6 +433,91 @@ export default function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const cloudReadyUidRef = useRef<string | null>(null);
   const lastCloudProgressSyncRef = useRef<Record<string, number>>({});
+
+  // Per-Gmail (and Guest) YouTube Subscribed Channels (Works for ANY Gmail with ZERO 403!)
+  const activeSubsAccountKey = account?.email || account?.uid || 'guest';
+  const [subscribedChannels, setSubscribedChannels] = useState<SubscribedChannel[]>(() =>
+    loadSubscribedChannels('guest')
+  );
+  const subscribedChannelsRef = useRef<SubscribedChannel[]>(subscribedChannels);
+  subscribedChannelsRef.current = subscribedChannels;
+  const [selectedSubChannelId, setSelectedSubChannelId] = useState<string>('all');
+  const selectedSubChannelIdRef = useRef<string>('all');
+  selectedSubChannelIdRef.current = selectedSubChannelId;
+  const [subsModalOpen, setSubsModalOpen] = useState(false);
+  const [subsModalTab, setSubsModalTab] = useState<'search' | 'import' | 'manage'>('search');
+
+  useEffect(() => {
+    const loaded = loadSubscribedChannels(activeSubsAccountKey);
+    setSubscribedChannels(loaded);
+    setSelectedSubChannelId('all');
+  }, [activeSubsAccountKey]);
+
+  const persistSubscriptions = useCallback(
+    (next: SubscribedChannel[]) => {
+      subscribedChannelsRef.current = next;
+      setSubscribedChannels(next);
+      saveSubscribedChannels(next, activeSubsAccountKey);
+    },
+    [activeSubsAccountKey]
+  );
+
+  const handleSubscribeChannel = useCallback(
+    (channel: Omit<SubscribedChannel, 'addedAt'>) => {
+      const next = upsertSubscribedChannel(subscribedChannelsRef.current, channel);
+      persistSubscriptions(next);
+      showAppToast(`Subscribed to ${channel.title}`);
+    },
+    [persistSubscriptions, showAppToast]
+  );
+
+  const handleUnsubscribeChannel = useCallback(
+    (channelIdOrTitle: string) => {
+      const next = removeSubscribedChannel(subscribedChannelsRef.current, channelIdOrTitle);
+      persistSubscriptions(next);
+      if (selectedSubChannelIdRef.current === channelIdOrTitle) {
+        setSelectedSubChannelId('all');
+      }
+      showAppToast('Removed channel from Subscriptions');
+    },
+    [persistSubscriptions, showAppToast]
+  );
+
+  const handleImportChannels = useCallback(
+    (incoming: SubscribedChannel[]) => {
+      let next = subscribedChannelsRef.current;
+      for (const ch of incoming) {
+        next = upsertSubscribedChannel(next, ch);
+      }
+      persistSubscriptions(next);
+      showAppToast(`Imported ${incoming.length} subscribed channel${incoming.length === 1 ? '' : 's'}`);
+    },
+    [persistSubscriptions, showAppToast]
+  );
+
+  const handleToggleSubscribeFromVideo = useCallback(
+    (video: VideoItem) => {
+      if (isChannelSubscribed(subscribedChannelsRef.current, video.channelId, video.channel)) {
+        handleUnsubscribeChannel(video.channelId || video.channel);
+      } else {
+        handleSubscribeChannel({
+          channelId: video.channelId || `name:${video.channel.toLowerCase()}`,
+          title: video.channel,
+          avatarUrl: video.channelAvatar,
+        });
+      }
+    },
+    [handleSubscribeChannel, handleUnsubscribeChannel]
+  );
+
+  const subscriptionsFeedKey = useMemo(
+    () =>
+      `${selectedSubChannelId}::${subscribedChannels
+        .map((c) => c.channelId)
+        .slice(0, 24)
+        .join(',')}`,
+    [selectedSubChannelId, subscribedChannels]
+  );
 
   const [prefs, setPrefs] = useState<MediaPrefs>(() => ({
     ...DEFAULT_PREFS,
@@ -481,6 +609,11 @@ export default function App() {
         return next;
       });
       setAuthError(null);
+      if (!hasFirestoreDatabase) {
+        cloudReadyUidRef.current = null;
+        setCloudSyncing(false);
+        return;
+      }
       setCloudSyncing(true);
 
       try {
@@ -494,7 +627,6 @@ export default function App() {
         cloudReadyUidRef.current = fbUser.uid;
       } catch (err) {
         console.error('Cloud hydration failed:', err);
-        setAuthError('Signed in, but cloud sync encountered a temporary issue.');
       } finally {
         setCloudSyncing(false);
       }
@@ -523,11 +655,11 @@ export default function App() {
       setAuthLoading(true);
       setAuthError(null);
       try {
-        const cred = await signInWithGoogleAccount({
+        const user = await signInWithGoogleAccount({
           loginHint,
-          forceSelectAccount: true,
+          forceSelectAccount: !loginHint,
         });
-        showAppToast(`Switched to ${cred.user.displayName || cred.user.email || 'Google Account'}`);
+        showAppToast(`Signed in · ${user.displayName || user.email || 'Google Account'}`);
       } catch (err) {
         setAuthError(formatGoogleAuthError(err));
       } finally {
@@ -579,57 +711,6 @@ export default function App() {
     }
   }, [showAppToast]);
 
-  // Brief 2.8s launch peek for Butterfly Bottom 3D Crystal Dock, then strictly scroll / bottom-edge reveal
-  useEffect(() => {
-    setNavVisible(true);
-    const introTimer = window.setTimeout(() => {
-      setNavVisible(false);
-    }, 2800);
-    return () => window.clearTimeout(introTimer);
-  }, []);
-
-  useEffect(() => {
-    const inActiveWatch = activeView === 'watch' && !videoMinimized;
-    if (isVideoFullscreen) {
-      setNavVisible(false);
-      return;
-    }
-    if (inActiveWatch && window.scrollY < 140) {
-      setNavVisible(false);
-    }
-
-    const revealTemporarily = () => {
-      if (activeView === 'watch' && !videoMinimized && window.scrollY < 140) {
-        setNavVisible(false);
-        return;
-      }
-      setNavVisible(true);
-      if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
-      scrollHideTimerRef.current = window.setTimeout(() => {
-        setNavVisible(false);
-      }, 2400);
-    };
-
-    const handlePointerMove = (e: PointerEvent) => {
-      if (activeView === 'watch' && !videoMinimized && window.scrollY < 140) return;
-      if (e.pointerType === 'mouse' && window.innerHeight - e.clientY < 110) {
-        revealTemporarily();
-      }
-    };
-
-    window.addEventListener('scroll', revealTemporarily, { passive: true });
-    window.addEventListener('wheel', revealTemporarily, { passive: true });
-    window.addEventListener('touchmove', revealTemporarily, { passive: true });
-    window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', revealTemporarily);
-      window.removeEventListener('wheel', revealTemporarily);
-      window.removeEventListener('touchmove', revealTemporarily);
-      window.removeEventListener('pointermove', handlePointerMove);
-      if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
-    };
-  }, [isVideoFullscreen, activeView, videoMinimized]);
-
   const affinityQueryKey = useMemo(
     () => getTopAffinityQueries(interestProfile, 4).join('|'),
     [interestProfile]
@@ -644,18 +725,112 @@ export default function App() {
   const loadingMoreHomeRef = useRef(false);
   const loadingMoreMusicRef = useRef(false);
 
-  // Fetch Real Live YouTube Feed (Unlimited Dual-Query Pagination + Auto-Hop on Duplicates!)
+  // Zero-blank fast-scroll prefetch buffer & stable feed identity refs
+  const homePageRef = useRef(homePage);
+  homePageRef.current = homePage;
+  const homeSeedRef = useRef(homeSeed);
+  homeSeedRef.current = homeSeed;
+  const homeFeedKeyRef = useRef('');
+  const lastFetchedCategoryRef = useRef<string | null>(null);
+  const prefetchedHomeRef = useRef<{ key: string; page: number; items: VideoItem[] } | null>(null);
+  const prefetchInFlightRef = useRef<string | null>(null);
+
+  const buildHomeFeedUrl = useCallback(
+    (category: string, queriesKey: string, page: number, seed: number, refresh = false) => {
+      const qs = new URLSearchParams();
+      qs.set('page', String(page));
+      qs.set('seed', String(seed));
+      if (refresh) qs.set('refresh', '1');
+      if (category === 'Subscriptions') {
+        const allSubs = subscribedChannelsRef.current;
+        const activeFilter = selectedSubChannelIdRef.current;
+        const targets =
+          activeFilter !== 'all'
+            ? allSubs.filter((c) => c.channelId === activeFilter)
+            : allSubs;
+        const ucIds = targets
+          .map((c) => c.channelId)
+          .filter((id) => /^UC[A-Za-z0-9_-]{18,}$/.test(id))
+          .slice(0, 24);
+        const fallbackNames = targets
+          .filter((c) => !/^UC[A-Za-z0-9_-]{18,}$/.test(c.channelId))
+          .map((c) => c.handle || c.title)
+          .slice(0, 8);
+        if (ucIds.length > 0) qs.set('ids', ucIds.join(','));
+        if (fallbackNames.length > 0) qs.set('names', fallbackNames.join('|'));
+        return `/api/youtube/subscriptions/feed?${qs.toString()}`;
+      }
+      if (category === 'For You') {
+        const subNames = subscribedChannelsRef.current
+          .slice(0, 3)
+          .map((c) => `${c.title} latest`)
+          .join('|');
+        const combined = [subNames, queriesKey].filter(Boolean).join('|');
+        if (combined) qs.set('queries', combined);
+        return `/api/youtube/recommended?${qs.toString()}`;
+      }
+      qs.set('category', category);
+      return `/api/youtube/feed?${qs.toString()}`;
+    },
+    []
+  );
+
+  const prefetchNextHomePage = useCallback(
+    async (category: string, queriesKey: string, nextPage: number, seed: number) => {
+      const feedKey = `${category}::${seed}`;
+      const reqKey = `${feedKey}::p${nextPage}`;
+      if (prefetchInFlightRef.current === reqKey) return;
+      if (
+        prefetchedHomeRef.current &&
+        prefetchedHomeRef.current.key === feedKey &&
+        prefetchedHomeRef.current.page === nextPage
+      ) {
+        return;
+      }
+
+      prefetchInFlightRef.current = reqKey;
+      try {
+        const url = buildHomeFeedUrl(category, queriesKey, nextPage, seed, false);
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = (await res.json()) as MediaFeedResponse;
+        const mapped = Array.isArray(data.items) ? mapApiItems(data.items, 'video') : [];
+        if (mapped.length > 0 && homeFeedKeyRef.current === feedKey) {
+          prefetchedHomeRef.current = { key: feedKey, page: nextPage, items: mapped };
+          // Pre-decode thumbnails into persistent LRU cache BEFORE the user scrolls to them!
+          prewarmThumbnails(mapped, 20);
+        }
+      } catch {
+        // Silent prefetch failure — live scroll fetch will retry automatically
+      } finally {
+        if (prefetchInFlightRef.current === reqKey) {
+          prefetchInFlightRef.current = null;
+        }
+      }
+    },
+    [buildHomeFeedUrl]
+  );
+
+  // Fetch Real Live YouTube Feed (Real Google YouTube OAuth on "For You" + Unlimited Guest Categories!)
   const fetchHomeFeed = useCallback(
     async (
       category: string,
       queriesKey: string,
-      opts?: { page?: number; seed?: number; refresh?: boolean; append?: boolean; hop?: number }
+      opts?: {
+        page?: number;
+        seed?: number;
+        refresh?: boolean;
+        append?: boolean;
+        hop?: number;
+        forceSkeleton?: boolean;
+      }
     ) => {
       const page = opts?.page ?? 0;
       const seed = opts?.seed ?? 0;
       const refresh = Boolean(opts?.refresh);
       const append = Boolean(opts?.append);
       const hop = opts?.hop ?? 0;
+      const feedKey = `${category}::${seed}`;
 
       if (append) {
         if (hop === 0) {
@@ -663,41 +838,35 @@ export default function App() {
           loadingMoreHomeRef.current = true;
           setLoadingMoreHome(true);
         }
-      } else if (refresh) {
-        setRefreshingHome(true);
       } else {
-        setLoadingHome(true);
+        homeFeedKeyRef.current = feedKey;
+        prefetchedHomeRef.current = null;
+        if (refresh) {
+          setRefreshingHome(true);
+        } else if (opts?.forceSkeleton || homeVideosRef.current.length === 0) {
+          setLoadingHome(true);
+        } else {
+          setRefreshingHome(true);
+        }
       }
 
       try {
-        const qs = new URLSearchParams();
-        qs.set('page', String(page));
-        qs.set('seed', String(seed));
-        if (refresh) qs.set('refresh', '1');
-
-        let url: string;
-        if (category === 'For You') {
-          if (queriesKey) qs.set('queries', queriesKey);
-          url = `/api/youtube/recommended?${qs.toString()}`;
-        } else {
-          qs.set('category', category);
-          url = `/api/youtube/feed?${qs.toString()}`;
-        }
-
+        const url = buildHomeFeedUrl(category, queriesKey, page, seed, refresh);
         const res = await fetch(url);
         const data = (await res.json()) as MediaFeedResponse;
         const mapped = Array.isArray(data.items) ? mapApiItems(data.items, 'video') : [];
 
         if (append) {
           const prevList = homeVideosRef.current;
-          const nextList = dedupeAppend(prevList, mapped);
+          const nextList = appendUniqueStable(prevList, mapped);
           const addedCount = nextList.length - prevList.length;
           homeVideosRef.current = nextList;
           setHomeVideos(nextList);
+          homePageRef.current = page;
           setHomePage(page);
+          prewarmThumbnails(mapped, 20);
 
-          // If a scroll page overlapped heavily, auto-advance cleanly so scrolling ALWAYS yields fresh videos!
-          if (addedCount < 4 && hop < 2) {
+          if (addedCount < 4 && hop < 1) {
             await fetchHomeFeed(category, queriesKey, {
               page: page + 1,
               seed,
@@ -707,13 +876,22 @@ export default function App() {
             return;
           }
         } else {
-          homeVideosRef.current = mapped;
-          setHomeVideos(mapped);
+          const initialSorted =
+            category === 'Subscriptions' ? mapped : sortVideosByRecency(mapped);
+          homeVideosRef.current = initialSorted;
+          setHomeVideos(initialSorted);
+          homePageRef.current = page;
           setHomePage(page);
+          prewarmThumbnails(initialSorted, 24);
         }
-        setHomeHasMore(true);
+        const canContinue = data.hasMore !== false;
+        setHomeHasMore(canContinue);
+
+        if (hop === 0 && canContinue) {
+          void prefetchNextHomePage(category, queriesKey, homePageRef.current + 1, seed);
+        }
       } catch {
-        if (!append) {
+        if (!append && homeVideosRef.current.length === 0) {
           homeVideosRef.current = [];
           setHomeVideos([]);
         }
@@ -726,15 +904,58 @@ export default function App() {
         }
       }
     },
-    []
+    [buildHomeFeedUrl, prefetchNextHomePage]
   );
 
+  // Refetch page 0 on category switch or when Subscriptions channels / filter change
+  const lastSubsFeedKeyRef = useRef<string>('');
   useEffect(() => {
+    const categoryChanged = lastFetchedCategoryRef.current !== selectedCategory;
+    const subsChanged =
+      selectedCategory === 'Subscriptions' && lastSubsFeedKeyRef.current !== subscriptionsFeedKey;
+
+    if (!categoryChanged && !subsChanged && homeVideosRef.current.length > 0) {
+      prefetchedHomeRef.current = null;
+      if (selectedCategory !== 'Subscriptions') {
+        void prefetchNextHomePage(
+          selectedCategory,
+          affinityQueryKey,
+          homePageRef.current + 1,
+          homeSeedRef.current
+        );
+      }
+      return;
+    }
+
+    lastFetchedCategoryRef.current = selectedCategory;
+    lastSubsFeedKeyRef.current = subscriptionsFeedKey;
     setHomeSeed(0);
+    homeSeedRef.current = 0;
     setHomePage(0);
-    setHomeHasMore(true);
-    void fetchHomeFeed(selectedCategory, affinityQueryKey, { page: 0, seed: 0 });
-  }, [selectedCategory, affinityQueryKey, fetchHomeFeed]);
+    homePageRef.current = 0;
+
+    if (selectedCategory === 'Subscriptions' && subscribedChannels.length === 0) {
+      homeVideosRef.current = [];
+      setHomeVideos([]);
+      setHomeHasMore(false);
+      setLoadingHome(false);
+      return;
+    }
+
+    setHomeHasMore(selectedCategory !== 'Subscriptions');
+    void fetchHomeFeed(selectedCategory, affinityQueryKey, {
+      page: 0,
+      seed: 0,
+      forceSkeleton: true,
+    });
+  }, [
+    selectedCategory,
+    subscriptionsFeedKey,
+    subscribedChannels.length,
+    affinityQueryKey,
+    fetchHomeFeed,
+    prefetchNextHomePage,
+  ]);
 
   // Persistent Live Radio Audio Engine (Web Audio EQ + 8D + Instant Failover)
   const radioPlayer = useLiveRadioPlayer(prefs.volume);
@@ -913,6 +1134,7 @@ export default function App() {
         setVideoSearchResults(mapped);
         setVideoSearchPage(nextPage);
         setVideoSearchHasMore(true);
+        prewarmThumbnails(mapped, 20);
       } finally {
         setRefreshingHome(false);
       }
@@ -948,7 +1170,7 @@ export default function App() {
         );
         const data = (await res.json()) as MediaFeedResponse;
         const mapped = Array.isArray(data.items) ? mapApiItems(data.items, 'video') : [];
-        setVideoSearchResults((prev) => dedupeAppend(prev ?? [], mapped));
+        setVideoSearchResults((prev) => appendUniqueStable(prev ?? [], mapped));
         setVideoSearchPage(nextPage);
         setVideoSearchHasMore(true);
       } finally {
@@ -958,10 +1180,46 @@ export default function App() {
       return;
     }
 
+    // 0ms Synchronous Prefetch Buffer Flush — eliminates blank gaps during rapid fling scrolling!
+    const currentFeedKey = `${selectedCategory}::${homeSeed}`;
+    const buffered = prefetchedHomeRef.current;
+    if (buffered && buffered.key === currentFeedKey && buffered.items.length > 0) {
+      prefetchedHomeRef.current = null;
+      const { merged, addedCount } = consumeBufferedItems(homeVideosRef.current, buffered.items);
+      homeVideosRef.current = merged;
+      setHomeVideos(merged);
+      homePageRef.current = buffered.page;
+      setHomePage(buffered.page);
+      void prefetchNextHomePage(selectedCategory, affinityQueryKey, buffered.page + 1, homeSeed);
+      if (addedCount >= 4) {
+        return;
+      }
+    }
+
     await fetchHomeFeed(selectedCategory, affinityQueryKey, {
-      page: homePage + 1,
+      page: homePageRef.current + 1,
       seed: homeSeed,
       append: true,
+    });
+
+    // If user kept flinging fast while fetch was in flight, immediately check if another page is needed
+    window.requestAnimationFrame(() => {
+      if (loadingMoreHomeRef.current) return;
+      const scrollTop = Math.max(
+        window.scrollY,
+        document.documentElement.scrollTop,
+        document.body.scrollTop
+      );
+      if (
+        shouldTriggerScrollAppend({
+          scrollTop,
+          viewportHeight: window.innerHeight,
+          scrollHeight: document.documentElement.scrollHeight,
+          thresholdPx: 2200,
+        })
+      ) {
+        void handleLoadMoreHomeRef.current();
+      }
     });
   }, [
     loadingMoreHome,
@@ -969,9 +1227,9 @@ export default function App() {
     videoSearchPage,
     videoSearchLiveFlag,
     fetchHomeFeed,
+    prefetchNextHomePage,
     selectedCategory,
     affinityQueryKey,
-    homePage,
     homeSeed,
   ]);
 
@@ -1059,12 +1317,12 @@ export default function App() {
   const handleLoadMoreMusicRef = useRef(handleLoadMoreMusic);
   handleLoadMoreMusicRef.current = handleLoadMoreMusic;
 
-  // Hardened Dual-Engine Unlimited Infinite Scroll (IntersectionObserver + scroll/wheel/touchmove on Home!)
+  // Hardened Dual-Engine Unlimited Infinite Scroll (2400px lookahead + 0ms Prefetch Buffer!)
   useEffect(() => {
     if (activeView !== 'home') return;
     const el = homeScrollSentinelRef.current;
     const hasMore = videoSearchRawQuery ? videoSearchHasMore : homeHasMore;
-    if (!hasMore || loadingMoreHome || loadingHome || isSearching) return;
+    if (!hasMore || loadingHome || isSearching) return;
 
     const triggerIfNearBottom = () => {
       if (loadingMoreHomeRef.current) return;
@@ -1073,9 +1331,14 @@ export default function App() {
         document.documentElement.scrollTop,
         document.body.scrollTop
       );
-      const scrollBottom = window.innerHeight + scrollTop;
-      const docHeight = document.documentElement.scrollHeight;
-      if (docHeight > 0 && docHeight - scrollBottom < 1600) {
+      if (
+        shouldTriggerScrollAppend({
+          scrollTop,
+          viewportHeight: window.innerHeight,
+          scrollHeight: document.documentElement.scrollHeight,
+          thresholdPx: 2400,
+        })
+      ) {
         void handleLoadMoreHomeRef.current();
       }
     };
@@ -1087,7 +1350,7 @@ export default function App() {
               void handleLoadMoreHomeRef.current();
             }
           },
-          { rootMargin: '1500px' }
+          { rootMargin: '2200px' }
         )
       : null;
 
@@ -1095,7 +1358,7 @@ export default function App() {
     window.addEventListener('scroll', triggerIfNearBottom, { passive: true });
     window.addEventListener('wheel', triggerIfNearBottom, { passive: true });
     window.addEventListener('touchmove', triggerIfNearBottom, { passive: true });
-    const immediateCheck = window.setTimeout(triggerIfNearBottom, 240);
+    const immediateCheck = window.setTimeout(triggerIfNearBottom, 180);
 
     return () => {
       observer?.disconnect();
@@ -1109,11 +1372,8 @@ export default function App() {
     videoSearchRawQuery,
     videoSearchHasMore,
     homeHasMore,
-    loadingMoreHome,
     loadingHome,
     isSearching,
-    homeVideos.length,
-    videoSearchResults?.length,
   ]);
 
   useEffect(() => {
@@ -1216,22 +1476,23 @@ export default function App() {
   }, [activeVideo, relatedPage]);
 
   const visibleVideos = useMemo(() => {
-    const blockedSet = new Set(interestProfile.blockedChannels.map((c) => c.toLowerCase()));
-    const hiddenSet = new Set(interestProfile.hiddenVideoIds);
-
-    // Direct user Search preserves YouTube's natural search relevance order (filtering only hidden/blocked)
+    // Direct user Search preserves YouTube's natural search relevance order
     if (videoSearchResults !== null) {
-      return videoSearchResults.filter(
-        (v) => !hiddenSet.has(v.id) && !blockedSet.has(v.channel.toLowerCase())
+      return filterStableVideos(
+        videoSearchResults,
+        interestProfile.hiddenVideoIds,
+        interestProfile.blockedChannels
       );
     }
 
-    // Home & Category Browse feeds stay strictly newest-first (minutes/hours/days -> weeks -> months -> older)
-    const filtered = homeVideos.filter(
-      (v) => !hiddenSet.has(v.id) && !blockedSet.has(v.channel.toLowerCase())
+    // Home & Category Browse feeds preserve append-only stable order (page 0 sorted once on arrival)
+    // so rapid scrolling NEVER reshuffles cards or causes blank DOM flashes.
+    return filterStableVideos(
+      homeVideos,
+      interestProfile.hiddenVideoIds,
+      interestProfile.blockedChannels
     );
-    return sortVideosByRecency(filtered);
-  }, [videoSearchResults, homeVideos, interestProfile]);
+  }, [videoSearchResults, homeVideos, interestProfile.hiddenVideoIds, interestProfile.blockedChannels]);
 
   const visibleMusicTracks = useMemo(() => {
     if (musicSearchResults !== null) return musicSearchResults;
@@ -1319,7 +1580,6 @@ export default function App() {
         playedSessionIdsRef.current = new Set([video.id]);
       }
 
-      setNavVisible(false);
       setVideoMinimized(false);
       setActiveVideo(video);
       setActiveView('watch');
@@ -1513,6 +1773,14 @@ export default function App() {
       }
     },
     [playMusicTrack, playVideo]
+  );
+
+  const handleListenAudio = useCallback(
+    (video: VideoItem) => {
+      playMusicTrack(video, 0);
+      showAppToast('Playing as Background Audio');
+    },
+    [playMusicTrack, showAppToast]
   );
 
   const handleSaveProgress = useCallback((videoId: string, currentTime: number, duration: number) => {
@@ -1903,14 +2171,6 @@ export default function App() {
       radioPlayer.togglePlay();
     }
   }, [activeYtLiveRadioStation, toggleMusicPlay, radioPlayer]);
-
-  const handleStopAllOnlineAudio = useCallback(() => {
-    stopMusicStream();
-    radioPlayer.stop();
-    setActiveVideo(null);
-    setVideoMinimized(false);
-    setIsVideoFullscreen(false);
-  }, [stopMusicStream, radioPlayer]);
 
   useEffect(() => {
     if (activeMusicTrack) {
@@ -2371,16 +2631,54 @@ export default function App() {
               )}
             </form>
           )}
+
+          {/* Clean Native YouTube Header Controls (No "Native Android" Clutter!) */}
+          <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setOledBlack((prev) => {
+                  const next = !prev;
+                  showAppToast(next ? 'OLED Pitch Black Mode ON' : 'Light Theme Restored');
+                  return next;
+                });
+              }}
+              className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors ${
+                oledBlack
+                  ? 'bg-zinc-900 border-zinc-700 text-sky-400'
+                  : 'bg-white/85 dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-[#0F172A] dark:text-zinc-100'
+              }`}
+              title={oledBlack ? 'Disable OLED Pitch Black Mode' : 'Enable OLED Pitch Black Mode'}
+              aria-label="Toggle OLED Pitch Black Mode"
+            >
+              <Moon className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openHub('account')}
+              className="h-9 px-2.5 sm:px-3 rounded-full border border-slate-200 dark:border-zinc-700 bg-white/90 dark:bg-zinc-900 text-xs font-semibold text-[#0F172A] dark:text-zinc-100 inline-flex items-center gap-2 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+              aria-label={account ? `Google Account: ${account.name}` : 'Sign in with Google'}
+              title={account ? account.email || account.name : 'Sign in with Google'}
+            >
+              <span className="w-6 h-6 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center overflow-hidden shrink-0">
+                {renderUserAvatarContent('w-6 h-6')}
+              </span>
+              <span className="hidden sm:inline max-w-[110px] truncate">
+                {account ? account.name.split(' ')[0] : 'Sign in'}
+              </span>
+            </button>
+          </div>
         </header>
       )}
 
-      {/* Main Content Canvas — Adaptive Edge-to-Edge across Mobile, Tablet & Desktop */}
-      <main className="flex-1 w-full max-w-[1680px] mx-auto px-2.5 sm:px-5 pt-1 pb-24">
-        {/* HOME — 100% ROUND 3D CRYSTAL CATEGORY ORBS + UNLIMITED INFINITE SCROLL */}
+      {/* Main Content Canvas — True Native YouTube Edge-to-Edge on Mobile, Crisp Grid on Desktop */}
+      <main className="flex-1 w-full max-w-[1680px] mx-auto px-0 sm:px-5 pt-1 pb-24">
+        {/* HOME — AUTHENTIC NATIVE YOUTUBE CATEGORY CHIPS + ZERO-BLANK INFINITE FEED */}
         {activeView === 'home' && (
-          <div className="space-y-3.5">
-            {/* 360° ROUND 3D CRYSTAL-GLASS BALL CATEGORY ORBS WITH REAL GLOSSY LOGOS (ZERO CAPSULE PILLS!) */}
-            <div className="flex items-start gap-3 sm:gap-3.5 overflow-x-auto no-scrollbar px-1 py-1.5">
+          <div className="space-y-2.5 sm:space-y-4">
+            {/* Crisp Native YouTube Category Chip Strip */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-3 sm:px-0 py-1.5">
               {videoSearchQuery && (
                 <button
                   type="button"
@@ -2389,16 +2687,11 @@ export default function App() {
                     setVideoSearchRawQuery('');
                     setVideoSearchResults(null);
                   }}
-                  className="group flex flex-col items-center gap-1.5 shrink-0 min-w-[54px] sm:min-w-[58px] focus:outline-none"
+                  className="shrink-0 h-8 px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
                   aria-label="Clear search"
-                  title="All Videos"
                 >
-                  <span className="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full crystal-orb-active text-amber-950 flex items-center justify-center group-hover:scale-105 transition-transform">
-                    <X className="w-5 h-5 relative z-10" />
-                  </span>
-                  <span className="text-[11px] font-extrabold text-amber-900 dark:text-amber-200 leading-tight whitespace-nowrap">
-                    All
-                  </span>
+                  <X className="w-3.5 h-3.5" />
+                  <span>All</span>
                 </button>
               )}
 
@@ -2415,59 +2708,160 @@ export default function App() {
                       setVideoSearchQuery('');
                       setVideoSearchRawQuery('');
                     }}
-                    className="group flex flex-col items-center gap-1.5 shrink-0 min-w-[54px] sm:min-w-[58px] focus:outline-none"
+                    className={`shrink-0 h-8 px-3 rounded-lg text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      active
+                        ? isLiveCat
+                          ? 'bg-red-600 text-white'
+                          : 'bg-[#0F172A] text-white dark:bg-white dark:text-[#0F172A]'
+                        : 'bg-slate-200/80 hover:bg-slate-300/80 text-[#0F172A] dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-100'
+                    }`}
                     aria-label={cat}
                     title={cat}
                   >
-                    <span
-                      className={`w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center transition-all ${
-                        active
-                          ? isLiveCat
-                            ? 'crystal-live-active scale-105'
-                            : 'crystal-orb-active scale-105'
-                          : 'crystal-orb group-hover:scale-105'
-                      }`}
-                    >
-                      {renderHomeCategoryIcon(cat)}
-                    </span>
-                    <span
-                      className={`text-[11px] leading-tight whitespace-nowrap tracking-[-0.01em] ${
-                        active
-                          ? isLiveCat
-                            ? 'font-extrabold text-rose-700 dark:text-rose-200'
-                            : 'font-extrabold text-amber-900 dark:text-amber-200'
-                          : 'font-semibold text-[#0F172A]'
-                      }`}
-                    >
-                      {shortHomeCategoryLabel(cat)}
-                    </span>
+                    <CategoryLogo category={cat} className="w-4 h-4 shrink-0" />
+                    <span>{shortHomeCategoryLabel(cat)}</span>
                   </button>
                 );
               })}
             </div>
 
+            {/* Native YouTube Subscribed Channels Bar on Subscriptions & For You */}
+            {!videoSearchQuery &&
+              (selectedCategory === 'Subscriptions' ||
+                (selectedCategory === 'For You' && subscribedChannels.length > 0)) && (
+                <div className="px-3 sm:px-0">
+                  <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1">
+                    {selectedCategory === 'Subscriptions' && subscribedChannels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSubChannelId('all')}
+                        className={`shrink-0 h-9 px-3.5 rounded-full text-xs font-semibold transition-colors ${
+                          selectedSubChannelId === 'all'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-slate-200/80 dark:bg-zinc-800 text-[#0F172A] dark:text-zinc-200'
+                        }`}
+                      >
+                        All ({subscribedChannels.length})
+                      </button>
+                    )}
+
+                    {subscribedChannels.map((sub) => {
+                      const active =
+                        selectedCategory === 'Subscriptions' &&
+                        selectedSubChannelId === sub.channelId;
+                      return (
+                        <button
+                          key={sub.channelId}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategory('Subscriptions');
+                            setSelectedSubChannelId(sub.channelId);
+                          }}
+                          className={`shrink-0 inline-flex items-center gap-2 pl-1 pr-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#0F172A] dark:bg-white text-white dark:text-zinc-950 border-transparent'
+                              : 'bg-white/90 dark:bg-zinc-900 text-[#0F172A] dark:text-zinc-100 border-slate-200 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                          }`}
+                          title={`Videos from ${sub.title}`}
+                        >
+                          {sub.avatarUrl ? (
+                            <img
+                              src={sub.avatarUrl}
+                              alt={sub.title}
+                              width={26}
+                              height={26}
+                              referrerPolicy="no-referrer"
+                              className="w-6 h-6 rounded-full object-cover bg-zinc-800"
+                            />
+                          ) : (
+                            <span className="w-6 h-6 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center">
+                              {sub.title.slice(0, 2).toUpperCase()}
+                            </span>
+                          )}
+                          <span className="max-w-[110px] truncate">{sub.title}</span>
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubsModalTab('search');
+                        setSubsModalOpen(true);
+                      }}
+                      className="shrink-0 h-9 px-3.5 rounded-full bg-slate-200/90 hover:bg-slate-300/90 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-[#0F172A] dark:text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add / Import Channels</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {loadingHome || isSearching ? (
-              <div className="grid grid-cols-2 md:grid-cols-3 landscape:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5 sm:gap-3.5 landscape:gap-3.5 lg:gap-4">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="rounded-[1.1rem] sm:rounded-[1.35rem] p-1.5 sm:p-2 card-3d-hd animate-pulse"
-                  >
-                    <div className="aspect-video rounded-[0.8rem] sm:rounded-[1rem] bg-white/25" />
-                    <div className="pt-2 pb-1 px-1 space-y-1.5">
-                      <div className="h-3 bg-white/30 rounded w-11/12" />
-                      <div className="h-2.5 bg-white/20 rounded w-1/2" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="flex flex-col">
+                    <div className="aspect-video sm:rounded-xl bg-zinc-200 dark:bg-zinc-800" />
+                    <div className="flex gap-3 px-3 sm:px-0.5 pt-2.5">
+                      <div className="w-9 h-9 rounded-full bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+                      <div className="flex-1 space-y-2 py-0.5">
+                        <div className="h-3.5 bg-zinc-200 dark:bg-zinc-800 rounded w-11/12" />
+                        <div className="h-3 bg-zinc-200 dark:bg-zinc-800 rounded w-3/5" />
+                      </div>
                     </div>
                   </div>
                 ))}
               </div>
+            ) : selectedCategory === 'Subscriptions' &&
+              !videoSearchQuery &&
+              subscribedChannels.length === 0 ? (
+              <div className="mx-3 sm:mx-auto max-w-xl my-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900 py-10 px-6 text-center space-y-4 shadow-sm">
+                <div className="w-12 h-12 rounded-2xl bg-red-600 text-white mx-auto flex items-center justify-center">
+                  <Bell className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-bold text-[#0F172A] dark:text-white">
+                    Your YouTube Subscriptions Feed
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
+                    Add any YouTube channels or import your YouTube <code>subscriptions.csv</code> to stream their latest videos here—works for every Gmail account with zero 403 limits.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubsModalTab('search');
+                      setSubsModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Search &amp; Subscribe Channels</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubsModalTab('import');
+                      setSubsModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <FileUp className="w-4 h-4" />
+                    <span>Import YouTube subscriptions.csv</span>
+                  </button>
+                </div>
+              </div>
             ) : visibleVideos.length === 0 ? (
-              <div className="crystal-sheer rounded-3xl py-16 px-6 text-center space-y-3">
-                <div className="text-base font-bold text-[#0F172A]">No videos found</div>
-                <p className="text-sm text-slate-700">
-                  Reload your personalized feed or search any video or live channel.
+              <div className="mx-3 sm:mx-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-900 py-14 px-6 text-center space-y-3">
+                <div className="text-base font-bold text-[#0F172A] dark:text-white">
+                  No videos found
+                </div>
+                <p className="text-sm text-slate-600 dark:text-zinc-400 max-w-md mx-auto">
+                  Reload the feed or switch to another YouTube category.
                 </p>
-                <div className="flex flex-col items-center gap-1.5 pt-1">
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -2476,18 +2870,20 @@ export default function App() {
                       setVideoSearchResults(null);
                       void handleRefreshHome();
                     }}
-                    className="w-12 h-12 rounded-full crystal-orb-active text-amber-950 flex items-center justify-center"
-                    aria-label="Reload fresh feed"
+                    className="px-4 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
                   >
-                    <RefreshCw className="w-5 h-5" />
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reload Feed</span>
                   </button>
-                  <span className="text-xs font-extrabold text-amber-950">Reload Feed</span>
                 </div>
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-2 md:grid-cols-3 landscape:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5 sm:gap-3.5 landscape:gap-3.5 lg:gap-4">
-                  {visibleVideos.map((video) => {
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-y-1 sm:gap-x-4 sm:gap-y-6"
+                  data-testid="home-video-grid"
+                >
+                  {visibleVideos.map((video, idx) => {
                     const prog = watchProgress[video.id];
                     const resumePct =
                       prog && prog.duration > 0 ? (prog.currentTime / prog.duration) * 100 : 0;
@@ -2495,13 +2891,17 @@ export default function App() {
                       <VideoCard
                         key={video.id}
                         video={video}
+                        eager={idx < 12}
                         onSelect={playVideo}
-                        onListenAudio={(v) => {
-                          playMusicTrack(v, 0);
-                          showAppToast('Playing as Background Audio');
-                        }}
+                        onListenAudio={handleListenAudio}
                         onToggleQueue={handleToggleQueue}
                         inQueue={savedQueueIds.has(video.id)}
+                        isSubscribed={isChannelSubscribed(
+                          subscribedChannels,
+                          video.channelId,
+                          video.channel
+                        )}
+                        onToggleSubscribe={handleToggleSubscribeFromVideo}
                         onNotInterested={handleNotInterested}
                         onBlockChannel={handleBlockChannel}
                         resumePercent={resumePct}
@@ -2510,27 +2910,18 @@ export default function App() {
                   })}
                 </div>
 
-                {/* Seamless Automatic Infinite Scroll Sentinel + 2-up/4-up 3D Card Shimmer (ZERO "Load More" button!) */}
+                {/* Seamless Non-Blinking Infinite Scroll Sentinel (Zero Flashing Shimmer Cards!) */}
                 {canLoadMoreHome && (
-                  <div ref={homeScrollSentinelRef} className="pt-3 sm:pt-4 min-h-[24px]" aria-hidden="true">
+                  <div
+                    ref={homeScrollSentinelRef}
+                    className="py-5 flex items-center justify-center min-h-[44px]"
+                    aria-hidden="true"
+                  >
                     {loadingMoreHome && (
-                      <div className="grid grid-cols-2 md:grid-cols-3 landscape:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-5 gap-2.5 sm:gap-3.5 landscape:gap-3.5 lg:gap-4">
-                        {Array.from({ length: 4 }).map((_, i) => (
-                          <div
-                            key={i}
-                            className="rounded-[1.15rem] sm:rounded-[1.45rem] p-1.5 sm:p-2 card-3d-hd animate-pulse"
-                          >
-                            <div className="aspect-video rounded-[0.85rem] sm:rounded-[1.05rem] bg-white/25" />
-                            <div className="pt-2 pb-1 px-0.5 flex gap-2">
-                              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/30 shrink-0" />
-                              <div className="flex-1 space-y-1.5">
-                                <div className="h-3 bg-white/30 rounded w-5/6" />
-                                <div className="h-2.5 bg-white/20 rounded w-1/2" />
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-zinc-400">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Loading more videos...</span>
+                      </span>
                     )}
                   </div>
                 )}
@@ -2601,6 +2992,8 @@ export default function App() {
             onLoadMoreMusic={() => void handleLoadMoreMusic()}
             loadingMore={loadingMoreMusic}
             hasMore={musicSearchQuery ? musicSearchHasMore : musicHasMore}
+            playbackRate={musicPlaybackRate}
+            onChangePlaybackRate={handleChangeMusicPlaybackRate}
           />
         )}
 
@@ -2644,16 +3037,6 @@ export default function App() {
           />
         )}
 
-        {/* OFFLINE LOCAL MUSIC PLAYER */}
-        {activeView === 'offline' && (
-          <OfflineMusicView
-            activeTheme={activeTheme}
-            onOpenThemeStudio={() => setThemeStudioOpen(true)}
-            onStartOfflinePlayback={handleStopAllOnlineAudio}
-            rescanTrigger={offlineRescanTrigger}
-          />
-        )}
-
         {/* PERSISTENT ZERO-FREEZE MX VIDEO PLAYER (NEVER UNMOUNTS ON PIP, FULLSCREEN, NEXT, OR TAB SWITCH!) */}
         {activeVideo && (
           <MxVideoPlayer
@@ -2678,6 +3061,12 @@ export default function App() {
             }}
             onToggleQueue={handleToggleQueue}
             inQueue={savedQueueIds.has(activeVideo.id)}
+            isSubscribed={isChannelSubscribed(
+              subscribedChannels,
+              activeVideo.channelId,
+              activeVideo.channel
+            )}
+            onToggleSubscribe={handleToggleSubscribeFromVideo}
             onNotInterested={handleNotInterested}
             onBlockChannel={handleBlockChannel}
             onBack={handleMinimizeVideo}
@@ -2716,7 +3105,7 @@ export default function App() {
       {activeMusicTrack && !activeYtLiveRadioStation && activeView !== 'music' && !isVideoFullscreen && (
         <div
           className={`fixed right-4 z-40 flex items-center gap-2 transition-all duration-300 ${
-            navVisible ? 'bottom-24' : 'bottom-5'
+            showBottomNav ? 'bottom-20 sm:bottom-24' : 'bottom-5'
           }`}
         >
           <button
@@ -2772,7 +3161,7 @@ export default function App() {
         !isVideoFullscreen && (
           <div
             className={`fixed right-4 z-40 flex items-center gap-2 transition-all duration-300 ${
-              navVisible ? 'bottom-24' : 'bottom-5'
+              showBottomNav ? 'bottom-20 sm:bottom-24' : 'bottom-5'
             }`}
           >
             <button
@@ -2821,15 +3210,11 @@ export default function App() {
           </div>
         )}
 
-      {/* 100% ROUND FLOATING CRYSTAL ORB DOCK — EXACT ORDER: YouTube (Home) · YT Music · Radio · Offline Music · Search · Refresh · You */}
-      {!isVideoFullscreen && (
+      {/* ALWAYS-STABLE NATIVE BOTTOM DOCK — YouTube (Home) · YT Music · Radio FM · Search · Refresh · You */}
+      {showBottomNav && (
         <nav
-          className={`fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center gap-1.5 sm:gap-3 pb-safe px-2 pointer-events-none transition-all duration-300 ${
-            navVisible
-              ? 'translate-y-0 opacity-100 scale-100'
-              : 'translate-y-24 opacity-0 scale-95'
-          }`}
-          aria-label="Floating crystal navigation"
+          className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center gap-2 sm:gap-3 pb-safe px-2.5 py-1.5 rounded-full crystal-glass-strong shadow-[0_14px_34px_-12px_rgba(15,23,42,0.35)]"
+          aria-label="Main navigation"
         >
           {/* 1. Home (YouTube) */}
           <button
@@ -2847,7 +3232,7 @@ export default function App() {
             }}
             aria-label="Home"
             title="Home · YouTube"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
               activeView === 'home' || activeView === 'watch'
                 ? 'crystal-orb-active text-amber-900'
                 : 'crystal-orb text-[#0F172A]'
@@ -2866,7 +3251,7 @@ export default function App() {
             }}
             aria-label="YT Music"
             title="YT Music · OTT Music Hubs"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
               activeView === 'music'
                 ? 'crystal-orb-active text-amber-900'
                 : 'crystal-orb text-[#0F172A]'
@@ -2885,7 +3270,7 @@ export default function App() {
             }}
             aria-label="Radio FM"
             title="Live Radio FM · AIR · YouTube Live Audio"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
               activeView === 'radio'
                 ? 'crystal-orb-active text-amber-900'
                 : 'crystal-orb text-[#0F172A]'
@@ -2898,39 +3283,20 @@ export default function App() {
             />
           </button>
 
-          {/* 4. Offline Media Player */}
-          <button
-            type="button"
-            onClick={() => {
-              if (activeVideo && activeView === 'watch') setVideoMinimized(true);
-              setActiveView('offline');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            aria-label="Offline Player"
-            title="Offline Music Player"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
-              activeView === 'offline'
-                ? 'crystal-orb-active text-amber-900'
-                : 'crystal-orb text-[#0F172A]'
-            }`}
-          >
-            <OfflinePlayerIcon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
-          </button>
-
-          {/* 5. Search */}
+          {/* 4. Search */}
           <button
             type="button"
             onClick={handleOpenSearch}
             aria-label="Search"
             title="Search YouTube, Music & Radio"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
               searchOpen ? 'crystal-orb-active text-amber-900' : 'crystal-orb text-[#0F172A]'
             }`}
           >
             <Search className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
           </button>
 
-          {/* 6. Refresh (Always Gently Rotating; Fast Spin While Refreshing) */}
+          {/* 5. Refresh */}
           <button
             type="button"
             onClick={() => {
@@ -2939,8 +3305,6 @@ export default function App() {
               } else if (activeView === 'radio') {
                 void fetchRadioStations(radioCategory, radioSearchQuery, { refresh: true });
                 showAppToast('Radio channels refreshed');
-              } else if (activeView === 'offline') {
-                setOfflineRescanTrigger((n) => n + 1);
               } else {
                 if (activeVideo && activeView === 'watch') setVideoMinimized(true);
                 setActiveView('home');
@@ -2950,7 +3314,7 @@ export default function App() {
             }}
             aria-label="Refresh feed"
             title="Refresh fresh content"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
               (activeView === 'music' ? refreshingMusic || loadingMusic : activeView === 'radio' ? loadingRadio : refreshingHome || loadingHome)
                 ? 'crystal-orb-active text-amber-900'
                 : 'crystal-orb text-[#0F172A]'
@@ -2960,18 +3324,18 @@ export default function App() {
               className={`w-[18px] h-[18px] sm:w-5 sm:h-5 ${
                 (activeView === 'music' ? refreshingMusic || loadingMusic : activeView === 'radio' ? loadingRadio : refreshingHome || loadingHome)
                   ? 'refresh-spin-fast'
-                  : 'refresh-spin-idle'
+                  : ''
               }`}
             />
           </button>
 
-          {/* 7. You & Settings (U / Google Avatar) */}
+          {/* 6. You & Settings (Google Account, Native Android Module, Queue & Settings) */}
           <button
             type="button"
             onClick={() => openHub('account')}
             aria-label="You and Settings"
-            title="Google Account, Queue & Settings"
-            className={`${navVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-10 h-10 sm:w-[48px] sm:h-[48px] rounded-full flex items-center justify-center font-display font-extrabold text-sm sm:text-base overflow-hidden ${
+            title="Google Account, Native Android Module & Settings"
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center font-display font-extrabold text-sm sm:text-base overflow-hidden transition-transform active:scale-95 ${
               youDrawerOpen ? 'crystal-orb-active text-amber-900' : 'crystal-orb text-[#0F172A]'
             }`}
           >
@@ -3015,6 +3379,23 @@ export default function App() {
         onSubmit={runLiveSearch}
         onClearHistory={() => setRecentSearches([])}
         onClose={() => setSearchOpen(false)}
+      />
+
+      {/* Native YouTube Subscriptions Search & Takeout CSV / JSON Importer */}
+      <SubscriptionsModal
+        open={subsModalOpen}
+        onClose={() => setSubsModalOpen(false)}
+        accountLabel={account?.email || account?.name || 'Guest Mode'}
+        subscribedChannels={subscribedChannels}
+        onSubscribeChannel={handleSubscribeChannel}
+        onUnsubscribeChannel={handleUnsubscribeChannel}
+        onImportChannels={handleImportChannels}
+        onSelectChannel={(ch) => {
+          setSelectedCategory('Subscriptions');
+          setSelectedSubChannelId(ch.channelId);
+          setActiveView('home');
+        }}
+        initialTab={subsModalTab}
       />
 
       {/* Clean Transparent Glass U Control Hub with Multi-Account Switcher, Themes, Queue, Algorithm & History */}

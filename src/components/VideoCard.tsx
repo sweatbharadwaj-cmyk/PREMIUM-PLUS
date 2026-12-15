@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Ban,
+  Bell,
   Check,
   EyeOff,
   Headphones,
@@ -10,7 +11,13 @@ import {
   Radio,
 } from 'lucide-react';
 import type { VideoItem } from '../data/videos';
-import { ChannelPlayerLogo } from './ChannelPlayerLogo';
+import {
+  buildThumbCandidates,
+  isThumbUrlLoaded,
+  markThumbFailed,
+  markThumbLoaded,
+  needsYouTubeLetterboxCrop,
+} from '../lib/thumbnailCache';
 
 interface VideoCardProps {
   video: VideoItem;
@@ -18,110 +25,154 @@ interface VideoCardProps {
   onListenAudio?: (video: VideoItem) => void;
   onToggleQueue?: (video: VideoItem) => void;
   inQueue?: boolean;
+  isSubscribed?: boolean;
+  onToggleSubscribe?: (video: VideoItem) => void;
   onNotInterested?: (video: VideoItem) => void;
   onBlockChannel?: (channel: string) => void;
   compact?: boolean;
   resumePercent?: number;
+  eager?: boolean;
 }
-
-const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 
 /**
- * Builds an HD-first thumbnail fallback waterfall:
- * 1) True 16:9 1280x720 HD (maxresdefault.jpg)
- * 2) Original API thumbnail (hq720.jpg or similar)
- * 3) Clean 640x480 / 480x360 fallback (cropped cleanly to 16:9 with zero black bars)
+ * Lightweight native-YouTube channel avatar (zero heavy gradients/shadows per card).
  */
-function buildHdThumbCandidates(video: VideoItem): string[] {
-  const candidates: string[] = [];
-  if (video.thumbnail) {
-    candidates.push(video.thumbnail);
-  }
-  if (YT_ID_RE.test(video.id)) {
-    const hq = `https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`;
-    const mq = `https://i.ytimg.com/vi/${video.id}/mqdefault.jpg`;
-    if (!candidates.includes(hq)) candidates.push(hq);
-    if (!candidates.includes(mq)) candidates.push(mq);
-  } else if (video.fallbackThumbnail && !candidates.includes(video.fallbackThumbnail)) {
-    candidates.push(video.fallbackThumbnail);
-  }
-  return candidates;
-}
+const NativeChannelAvatar = memo(function NativeChannelAvatar({
+  channel,
+  initials,
+  avatarUrl,
+  accent,
+  isLive,
+}: {
+  channel: string;
+  initials: string;
+  avatarUrl?: string;
+  accent: string;
+  isLive?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
 
-export function VideoCard({
+  if (avatarUrl && !failed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={channel}
+        width={36}
+        height={36}
+        loading="eager"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={`w-9 h-9 rounded-full object-cover shrink-0 bg-zinc-800 ${
+          isLive ? 'ring-2 ring-red-600 ring-offset-1 ring-offset-white dark:ring-offset-zinc-950' : ''
+        }`}
+      />
+    );
+  }
+
+  return (
+    <span
+      className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white select-none ${
+        isLive ? 'ring-2 ring-red-600 ring-offset-1 ring-offset-white dark:ring-offset-zinc-950' : ''
+      }`}
+      style={{ backgroundColor: accent || '#334155' }}
+      aria-hidden="true"
+    >
+      {initials || channel.slice(0, 2).toUpperCase()}
+    </span>
+  );
+});
+
+export const VideoCard = memo(function VideoCard({
   video,
   onSelect,
   onListenAudio,
   onToggleQueue,
   inQueue = false,
+  isSubscribed = false,
+  onToggleSubscribe,
   onNotInterested,
   onBlockChannel,
   compact = false,
   resumePercent = 0,
+  eager = false,
 }: VideoCardProps) {
   const candidates = useMemo(
-    () => buildHdThumbCandidates(video),
+    () => buildThumbCandidates(video),
     [video.id, video.thumbnail, video.fallbackThumbnail]
   );
-  const [thumbIdx, setThumbIdx] = useState(0);
+
+  // Track candidate index keyed by video.id without useEffect reset flashes
+  const [thumbState, setThumbState] = useState<{ id: string; idx: number; failed: boolean }>({
+    id: video.id,
+    idx: 0,
+    failed: false,
+  });
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const activeIdx = thumbState.id === video.id ? thumbState.idx : 0;
+  const imgFailed = thumbState.id === video.id ? thumbState.failed : false;
+  const imgSrc = candidates[activeIdx] ?? video.thumbnail;
+  const alreadyCached = isThumbUrlLoaded(imgSrc);
+  const needsLetterboxCrop = needsYouTubeLetterboxCrop(imgSrc);
   const isLive = Boolean(video.isLive || video.duration === 'LIVE');
 
-  useEffect(() => {
-    setThumbIdx(0);
-  }, [video.id, video.thumbnail]);
-
-  const imgSrc = candidates[thumbIdx] ?? video.thumbnail;
-  // Crop out YouTube's top/bottom black bars if falling back to 4:3 sddefault/hqdefault
-  const needsLetterboxCrop =
-    imgSrc.includes('/hqdefault.jpg') || imgSrc.includes('/sddefault.jpg');
-
   const advanceThumb = () => {
-    setThumbIdx((prev) => (prev + 1 < candidates.length ? prev + 1 : prev));
+    if (imgSrc) {
+      markThumbFailed(video.id, imgSrc);
+    }
+    const nextIdx = activeIdx + 1;
+    if (nextIdx < candidates.length) {
+      setThumbState({ id: video.id, idx: nextIdx, failed: false });
+    } else {
+      setThumbState({ id: video.id, idx: activeIdx, failed: true });
+    }
   };
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    // YouTube returns a 120x90 gray placeholder when maxresdefault/sddefault does not exist
-    if (e.currentTarget.naturalWidth <= 120 && thumbIdx + 1 < candidates.length) {
+    // YouTube returns a 120x90 gray placeholder when hq720/maxres does not exist
+    if (e.currentTarget.naturalWidth <= 120 && activeIdx + 1 < candidates.length) {
       advanceThumb();
+      return;
+    }
+    if (imgSrc) {
+      markThumbLoaded(video.id, imgSrc);
     }
   };
 
   if (compact) {
     return (
-      <div className="relative group flex gap-2.5 p-2 rounded-2xl card-3d-hd">
+      <div className="relative group flex gap-2.5 p-1.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
         <button
           type="button"
           onClick={() => onSelect(video)}
           className="flex gap-2.5 flex-1 min-w-0 text-left"
         >
-          <div className="relative w-36 aspect-video rounded-xl overflow-hidden border border-white/75 shrink-0 bg-slate-900/15 video-3d-frame">
+          <div className="relative w-40 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900">
             <img
               src={imgSrc}
               alt={video.title}
-              loading="lazy"
-              decoding="async"
+              loading="eager"
+              decoding={alreadyCached ? 'sync' : 'async'}
               referrerPolicy="no-referrer"
               onLoad={handleImageLoad}
               onError={advanceThumb}
-              className={`w-full h-full object-cover transition-transform duration-200 ${
-                needsLetterboxCrop ? 'scale-[1.16] group-hover:scale-[1.21]' : 'group-hover:scale-[1.04]'
+              className={`w-full h-full object-cover ${
+                needsLetterboxCrop ? 'scale-[1.16]' : ''
               }`}
             />
             <span
-              className={`absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 ${
-                isLive
-                  ? 'bg-rose-600/95 text-white border border-white/40'
-                  : 'bg-slate-950/80 text-white border border-white/25'
+              className={`absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 ${
+                isLive ? 'bg-red-600 text-white' : 'bg-black/80 text-white'
               }`}
             >
-              {isLive && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+              {isLive && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
               <span>{video.duration}</span>
             </span>
             {resumePercent > 2 && !isLive && (
-              <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
+              <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/30">
                 <div
-                  className="h-full neon-progress-fill"
+                  className="h-full bg-red-600"
                   style={{ width: `${Math.min(100, resumePercent)}%` }}
                 />
               </div>
@@ -129,16 +180,20 @@ export function VideoCard({
           </div>
 
           <div className="min-w-0 flex-1 py-0.5">
-            <h4 className="text-[13px] font-semibold text-[#0F172A] leading-snug line-clamp-2">
+            <h4 className="text-[13.5px] font-semibold text-[#0F172A] dark:text-zinc-100 leading-snug line-clamp-2">
               {video.title}
             </h4>
-            <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-slate-700 truncate">
-              <span className="truncate">{video.channel}</span>
+            <div className="mt-1 text-xs text-slate-600 dark:text-zinc-400 truncate">
+              {video.channel}
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
               <span>{video.views}</span>
-              <span className="mx-1" aria-hidden="true">·</span>
-              <span>{video.publishedAt}</span>
+              {video.publishedAt && video.publishedAt !== 'LIVE' && (
+                <>
+                  <span className="mx-1" aria-hidden="true">•</span>
+                  <span>{video.publishedAt}</span>
+                </>
+              )}
             </div>
           </div>
         </button>
@@ -150,10 +205,10 @@ export function VideoCard({
               e.stopPropagation();
               setMenuOpen((v) => !v);
             }}
-            className="self-start w-9 h-9 rounded-full crystal-orb text-slate-800 flex items-center justify-center shrink-0"
-            aria-label="Video options"
+            className="self-start w-8 h-8 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 flex items-center justify-center shrink-0"
+            aria-label={`More options for ${video.title}`}
           >
-            <MoreVertical className="w-3.5 h-3.5" />
+            <MoreVertical className="w-4 h-4" />
           </button>
         )}
 
@@ -164,7 +219,7 @@ export function VideoCard({
               onClick={() => setMenuOpen(false)}
               aria-hidden="true"
             />
-            <div className="absolute right-2 top-10 z-30 w-52 crystal-glass-strong rounded-2xl p-1.5 space-y-0.5 text-xs">
+            <div className="absolute right-2 top-9 z-30 w-52 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl shadow-xl p-1.5 space-y-0.5 text-xs">
               {onListenAudio && (
                 <button
                   type="button"
@@ -172,9 +227,9 @@ export function VideoCard({
                     setMenuOpen(false);
                     onListenAudio(video);
                   }}
-                  className="w-full px-3 py-2 rounded-xl hover:bg-white/35 text-left font-semibold text-[#0F172A] flex items-center gap-2"
+                  className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
                 >
-                  <Headphones className="w-3.5 h-3.5 text-amber-700" />
+                  <Headphones className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>Play as Audio (YT Music)</span>
                 </button>
               )}
@@ -185,12 +240,12 @@ export function VideoCard({
                     setMenuOpen(false);
                     onToggleQueue(video);
                   }}
-                  className="w-full px-3 py-2 rounded-xl hover:bg-white/35 text-left font-semibold text-[#0F172A] flex items-center gap-2"
+                  className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
                 >
                   {inQueue ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
                   ) : (
-                    <ListPlus className="w-3.5 h-3.5 text-sky-700" />
+                    <ListPlus className="w-4 h-4 text-sky-600 shrink-0" />
                   )}
                   <span>{inQueue ? 'Saved in Queue' : 'Save to Queue'}</span>
                 </button>
@@ -202,9 +257,9 @@ export function VideoCard({
                     setMenuOpen(false);
                     onNotInterested(video);
                   }}
-                  className="w-full px-3 py-2 rounded-xl hover:bg-white/35 text-left font-semibold text-[#0F172A] flex items-center gap-2"
+                  className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
                 >
-                  <EyeOff className="w-3.5 h-3.5 text-slate-700" />
+                  <EyeOff className="w-4 h-4 text-slate-600 dark:text-zinc-400 shrink-0" />
                   <span>Not interested</span>
                 </button>
               )}
@@ -215,10 +270,10 @@ export function VideoCard({
                     setMenuOpen(false);
                     onBlockChannel(video.channel);
                   }}
-                  className="w-full px-3 py-2 rounded-xl hover:bg-white/35 text-left font-semibold text-rose-700 flex items-center gap-2"
+                  className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-rose-600 dark:text-rose-400 flex items-center gap-2.5"
                 >
-                  <Ban className="w-3.5 h-3.5" />
-                  <span className="truncate">Hide channel</span>
+                  <Ban className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Don&apos;t recommend channel</span>
                 </button>
               )}
             </div>
@@ -228,69 +283,68 @@ export function VideoCard({
     );
   }
 
+  // AUTHENTIC NATIVE YOUTUBE FEED ITEM:
+  // Mobile (<640px): True edge-to-edge full-bleed 16:9 thumbnail + 36px avatar + 2-line title + single metadata row + 3-dot icon
+  // Desktop (>=640px): Crisp YouTube rounded-xl card, zero heavy box-shadows or per-card glass repaints
   return (
-    <article className="relative group flex flex-col rounded-[1.1rem] sm:rounded-[1.35rem] p-1.5 sm:p-2 card-3d-hd overflow-visible">
-      {/* TRUE 3D FLOATING HD CRYSTAL THUMBNAIL STAGE (Crisp 2-up Portrait & 4-up Landscape!) */}
-      <div className="relative aspect-video rounded-[0.8rem] sm:rounded-[1rem] overflow-hidden bg-slate-900/15 video-3d-frame">
+    <article
+      className="relative group flex flex-col yt-native-card"
+      data-video-id={video.id}
+    >
+      {/* Crisp 16:9 Video Thumbnail — Solid Dark Backing Prevents Any White Flash */}
+      <div className="relative aspect-video sm:rounded-xl overflow-hidden bg-zinc-900">
         <button
           type="button"
           onClick={() => onSelect(video)}
-          className="relative w-full h-full text-left block"
+          className="relative w-full h-full text-left block focus:outline-none"
+          aria-label={`Play ${video.title}`}
         >
-          <img
-            src={imgSrc}
-            alt={video.title}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onLoad={handleImageLoad}
-            onError={advanceThumb}
-            className={`w-full h-full object-cover transition-transform duration-200 ${
-              needsLetterboxCrop ? 'scale-[1.16] group-hover:scale-[1.20]' : 'group-hover:scale-[1.04]'
-            }`}
-          />
+          {imgFailed ? (
+            <div className="w-full h-full bg-zinc-900 flex flex-col items-center justify-center p-4 text-center">
+              <Play className="w-8 h-8 text-white/75 mb-1.5" />
+              <span className="text-xs font-medium text-white/90 line-clamp-2">
+                {video.title}
+              </span>
+            </div>
+          ) : (
+            <img
+              src={imgSrc}
+              alt={video.title}
+              loading="eager"
+              decoding={alreadyCached || eager ? 'sync' : 'async'}
+              referrerPolicy="no-referrer"
+              onLoad={handleImageLoad}
+              onError={advanceThumb}
+              className={`w-full h-full object-cover ${
+                needsLetterboxCrop ? 'scale-[1.16]' : ''
+              }`}
+            />
+          )}
 
-          {/* Subtle bottom contrast edge */}
-          <div
-            className="absolute inset-x-0 bottom-0 h-12 pointer-events-none"
-            style={{
-              background: 'linear-gradient(180deg, transparent 0%, rgba(15,23,42,0.44) 100%)',
-            }}
-          />
-
-          {/* Floating Vision Glass Play Orb on Hover */}
-          <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center pointer-events-none">
-            <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-full vision-glass-orb text-white flex items-center justify-center shadow-lg">
-              <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current ml-0.5 mx-icon-shadow" />
-            </span>
-          </div>
-
-          {/* Crisp Floating Duration or Pulsing LIVE Stamp */}
+          {/* Crisp YouTube-Style Duration / LIVE Stamp */}
           <span
-            className={`absolute bottom-1.5 right-1.5 px-1.5 sm:px-2 py-0.5 rounded-full text-[9.5px] sm:text-[10.5px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 border ${
-              isLive
-                ? 'bg-rose-600/95 text-white border-white/60'
-                : 'bg-slate-950/80 text-white border-white/30'
+            className={`absolute bottom-2 right-2 px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums font-semibold inline-flex items-center gap-1 ${
+              isLive ? 'bg-red-600 text-white' : 'bg-black/80 text-white'
             }`}
           >
-            {isLive && <Radio className="w-2.5 h-2.5 animate-pulse" />}
+            {isLive && <Radio className="w-2.5 h-2.5" />}
             <span>{video.duration}</span>
           </span>
 
-          {/* Smart Resume Vivid Neon Bar */}
+          {/* Native Red YouTube Resume Progress Bar */}
           {resumePercent > 2 && !isLive && (
-            <div className="absolute inset-x-0 bottom-0 h-[3.5px] bg-white/30">
+            <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/30">
               <div
-                className="h-full neon-progress-fill"
+                className="h-full bg-red-600"
                 style={{ width: `${Math.min(100, resumePercent)}%` }}
               />
             </div>
           )}
         </button>
 
-        {/* Top-Right Compact Transparent Actions: Hover Audio/Queue + Always-Accessible 3-Dot Menu */}
-        {(onListenAudio || onToggleQueue || onNotInterested || onBlockChannel) && (
-          <div className="absolute top-1.5 right-1.5 flex items-center gap-1 z-10">
+        {/* Desktop-only Quick Hover Actions (Background Audio / Queue) */}
+        {(onListenAudio || onToggleQueue) && (
+          <div className="hidden sm:flex absolute top-2 right-2 items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
             {onListenAudio && (
               <button
                 type="button"
@@ -298,11 +352,11 @@ export function VideoCard({
                   e.stopPropagation();
                   onListenAudio(video);
                 }}
-                className="hidden sm:flex opacity-0 group-hover:opacity-100 transition-opacity w-7 h-7 rounded-full vision-3d-orb text-white items-center justify-center"
-                title="Listen as Background Audio (YT Music)"
-                aria-label="Listen as Audio"
+                className="w-8 h-8 rounded-full bg-black/75 hover:bg-black text-white flex items-center justify-center"
+                title="Play as Background Audio (YT Music)"
+                aria-label="Play as Audio"
               >
-                <Headphones className="w-3 h-3 mx-icon-shadow" />
+                <Headphones className="w-3.5 h-3.5" />
               </button>
             )}
             {onToggleQueue && (
@@ -312,140 +366,162 @@ export function VideoCard({
                   e.stopPropagation();
                   onToggleQueue(video);
                 }}
-                className={`hidden sm:flex opacity-0 group-hover:opacity-100 transition-opacity w-7 h-7 rounded-full items-center justify-center ${
+                className={`w-8 h-8 rounded-full flex items-center justify-center ${
                   inQueue
-                    ? 'vision-3d-orb-active text-white'
-                    : 'vision-3d-orb text-white'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-black/75 hover:bg-black text-white'
                 }`}
                 title={inQueue ? 'Saved in Queue' : 'Save to Queue'}
                 aria-label={inQueue ? 'Saved in Queue' : 'Save to Queue'}
               >
-                {inQueue ? (
-                  <Check className="w-3 h-3 mx-icon-shadow" />
-                ) : (
-                  <ListPlus className="w-3 h-3 mx-icon-shadow" />
-                )}
+                {inQueue ? <Check className="w-3.5 h-3.5" /> : <ListPlus className="w-3.5 h-3.5" />}
               </button>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Authentic YouTube Metadata Row: 36px Avatar + 2-Line Title + Channel/Views/Time + 3-Dot Menu */}
+      <div className="flex items-start gap-3 px-3 sm:px-0.5 pt-2.5 pb-4 sm:pb-2">
+        <button
+          type="button"
+          onClick={() => onSelect(video)}
+          className="shrink-0 mt-0.5 focus:outline-none"
+          aria-label={`Open ${video.channel}`}
+        >
+          <NativeChannelAvatar
+            channel={video.channel}
+            initials={video.channelInitials}
+            avatarUrl={video.channelAvatar}
+            accent={video.channelAccent}
+            isLive={isLive}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelect(video)}
+          className="flex-1 min-w-0 text-left focus:outline-none"
+        >
+          <h3 className="text-[14px] sm:text-[14.5px] font-semibold text-[#0F172A] dark:text-zinc-100 leading-[1.32] line-clamp-2 break-words">
+            {video.title}
+          </h3>
+          <p className="mt-1 text-[12px] sm:text-[12.5px] text-slate-600 dark:text-zinc-400 leading-snug line-clamp-1 tabular-nums">
+            <span>{video.channel}</span>
+            <span className="mx-1" aria-hidden="true">•</span>
+            <span>{video.views}</span>
+            {video.publishedAt && video.publishedAt !== 'LIVE' && (
+              <>
+                <span className="mx-1" aria-hidden="true">•</span>
+                <span>{video.publishedAt}</span>
+              </>
+            )}
+          </p>
+        </button>
+
+        {(onListenAudio || onToggleQueue || onNotInterested || onBlockChannel) && (
+          <div className="relative shrink-0 -mr-1.5">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setMenuOpen((v) => !v);
               }}
-              className="w-6 h-6 sm:w-7 sm:h-7 rounded-full vision-3d-orb text-white flex items-center justify-center shrink-0"
-              aria-label="More options"
+              className="w-8 h-8 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 flex items-center justify-center"
+              aria-label={`More options for ${video.title}`}
             >
-              <MoreVertical className="w-3 h-3 sm:w-3.5 sm:h-3.5 mx-icon-shadow" />
+              <MoreVertical className="w-4 h-4" />
             </button>
+
+            {menuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-20"
+                  onClick={() => setMenuOpen(false)}
+                  aria-hidden="true"
+                />
+                <div className="absolute right-0 bottom-full mb-1 z-30 w-56 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl shadow-xl p-1.5 space-y-0.5 text-xs">
+                  {onToggleSubscribe && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleSubscribe(video);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
+                    >
+                      {isSubscribed ? (
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Bell className="w-4 h-4 text-red-600 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {isSubscribed ? 'Subscribed (Tap to remove)' : `Subscribe · ${video.channel}`}
+                      </span>
+                    </button>
+                  )}
+                  {onListenAudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onListenAudio(video);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
+                    >
+                      <Headphones className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Play as Audio (YT Music)</span>
+                    </button>
+                  )}
+                  {onToggleQueue && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleQueue(video);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
+                    >
+                      {inQueue ? (
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <ListPlus className="w-4 h-4 text-sky-600 shrink-0" />
+                      )}
+                      <span>{inQueue ? 'Remove from Queue' : 'Save to Queue'}</span>
+                    </button>
+                  )}
+                  {onNotInterested && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onNotInterested(video);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-[#0F172A] dark:text-zinc-100 flex items-center gap-2.5"
+                    >
+                      <EyeOff className="w-4 h-4 text-slate-600 dark:text-zinc-400 shrink-0" />
+                      <span>Not interested</span>
+                    </button>
+                  )}
+                  {onBlockChannel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onBlockChannel(video.channel);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-left font-medium text-rose-600 dark:text-rose-400 flex items-center gap-2.5"
+                    >
+                      <Ban className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Don&apos;t recommend channel</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
-
-      {/* Floating Options Popover */}
-      {menuOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-20"
-            onClick={() => setMenuOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="absolute right-2 top-10 z-30 w-52 crystal-glass-strong rounded-2xl p-1.5 space-y-0.5 text-xs">
-            {onListenAudio && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onListenAudio(video);
-                }}
-                className="w-full px-3 py-2 rounded-xl hover:bg-white/40 text-left font-semibold text-[#0F172A] flex items-center gap-2"
-              >
-                <Headphones className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>Play as Audio (YT Music)</span>
-              </button>
-            )}
-            {onToggleQueue && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onToggleQueue(video);
-                }}
-                className="w-full px-3 py-2 rounded-xl hover:bg-white/40 text-left font-semibold text-[#0F172A] flex items-center gap-2"
-              >
-                {inQueue ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                ) : (
-                  <ListPlus className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-                )}
-                <span>{inQueue ? 'Remove from Queue' : 'Save to Queue'}</span>
-              </button>
-            )}
-            {onNotInterested && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onNotInterested(video);
-                }}
-                className="w-full px-3 py-2 rounded-xl hover:bg-white/40 text-left font-semibold text-[#0F172A] flex items-center gap-2"
-              >
-                <EyeOff className="w-3.5 h-3.5 text-slate-700 shrink-0" />
-                <span>Not interested</span>
-              </button>
-            )}
-            {onBlockChannel && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onBlockChannel(video.channel);
-                }}
-                className="w-full px-3 py-2 rounded-xl hover:bg-white/40 text-left font-semibold text-rose-700 flex items-center gap-2"
-              >
-                <Ban className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Don&apos;t recommend channel</span>
-              </button>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* FULL-WIDTH UNCLIPPED METADATA FOOTER — 100% READABLE IN 2-UP PORTRAIT & 4-UP LANDSCAPE */}
-      <button
-        type="button"
-        onClick={() => onSelect(video)}
-        className="pt-2 pb-1 px-1 flex flex-col gap-1 text-left w-full min-w-0"
-      >
-        <h3 className="w-full text-[12.5px] sm:text-[13.5px] font-semibold text-[#0F172A] leading-[1.35] line-clamp-2 break-words tracking-[-0.01em]">
-          {video.title}
-        </h3>
-
-        <div className="flex items-center gap-1.5 min-w-0 w-full">
-          <span className="shrink-0 scale-[0.78] origin-left -mr-1">
-            <ChannelPlayerLogo
-              channel={video.channel}
-              avatarUrl={video.channelAvatar}
-              accent={video.channelAccent}
-              size="sm"
-              isLive={isLive}
-            />
-          </span>
-          <span className="text-[11px] sm:text-[11.5px] font-medium text-slate-700 truncate flex-1 min-w-0">
-            {video.channel}
-          </span>
-        </div>
-
-        <div className="text-[10.5px] sm:text-[11px] font-normal text-slate-600 leading-tight tabular-nums flex flex-wrap items-center gap-x-1">
-          <span>{video.views}</span>
-          {video.publishedAt && video.publishedAt !== 'LIVE' && (
-            <>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span>{video.publishedAt}</span>
-            </>
-          )}
-        </div>
-      </button>
     </article>
   );
-}
+});

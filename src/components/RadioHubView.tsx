@@ -7,6 +7,7 @@ import {
   Heart,
   Loader2,
   Minus,
+  Moon,
   Palette,
   Pause,
   Pin,
@@ -33,6 +34,7 @@ import {
   sortStationsWithFavorites,
 } from '../lib/radioDirectory';
 import type { GlobalAppTheme } from '../lib/themeCatalog';
+import { formatSleepTimerRemaining } from '../lib/nativeExtras';
 import { AcousticFxButton } from './AcousticFxButton';
 import { FmRadioReceiverIcon } from './AppIcons';
 import { RadioCategoryLogo } from './CategoryLogos';
@@ -123,6 +125,24 @@ export function RadioHubView({
   const [wingStyleIndex, setWingStyleIndex] = useState(1);
   const [fxFeedback, setFxFeedback] = useState<string | null>(null);
   const [draggedFavId, setDraggedFavId] = useState<string | null>(null);
+  const [radioSleepSec, setRadioSleepSec] = useState(0);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+
+  // RadioDroid Sleep Timer: auto-pauses live FM stream cleanly when countdown finishes
+  useEffect(() => {
+    if (radioSleepSec <= 0) return;
+    const id = window.setInterval(() => {
+      setRadioSleepSec((prev) => {
+        if (prev <= 1) {
+          if (isPlaying) onTogglePlay();
+          setFxFeedback('Radio Sleep Timer finished · Stream paused');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [radioSleepSec, isPlaying, onTogglePlay]);
 
   const fxTimerRef = useRef<number | null>(null);
   const lastWheelTuneRef = useRef<number>(0);
@@ -354,6 +374,61 @@ export function RadioHubView({
                     <span className="text-[9px] font-bold text-white/80">Fav</span>
                   </button>
                 )}
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setSleepMenuOpen((v) => !v)}
+                    className="flex flex-col items-center gap-0.5 group"
+                    aria-label="Radio Sleep Timer"
+                    title="RadioDroid Sleep Timer (Auto-Pause FM)"
+                  >
+                    <span
+                      className={`w-10 h-10 rounded-full flex items-center justify-center group-hover:scale-105 transition-transform ${
+                        radioSleepSec > 0
+                          ? 'vision-3d-orb-active text-amber-200'
+                          : 'vision-3d-orb text-white'
+                      }`}
+                    >
+                      <Moon className="w-4 h-4 mx-icon-shadow" />
+                    </span>
+                    <span className="text-[9px] font-extrabold text-white/85 font-mono">
+                      {radioSleepSec > 0 ? formatSleepTimerRemaining(radioSleepSec) : 'Sleep'}
+                    </span>
+                  </button>
+                  {sleepMenuOpen && (
+                    <div className="absolute right-0 top-[calc(100%+6px)] z-30 w-36 rounded-2xl bg-slate-950/92 border border-white/25 backdrop-blur-xl p-1.5 shadow-xl space-y-1">
+                      {[15, 30, 45, 60].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => {
+                            setRadioSleepSec(mins * 60);
+                            setSleepMenuOpen(false);
+                            setFxFeedback(`Radio Sleep Timer · ${mins}m`);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-bold text-white hover:bg-white/15 flex items-center justify-between"
+                        >
+                          <span>{mins} min</span>
+                          <span className="text-[10px] text-cyan-300">Auto-off</span>
+                        </button>
+                      ))}
+                      {radioSleepSec > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRadioSleepSec(0);
+                            setSleepMenuOpen(false);
+                            setFxFeedback('Sleep Timer Off');
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-bold text-rose-300 hover:bg-rose-500/20"
+                        >
+                          Cancel Timer
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <AcousticFxButton
                   activePresetId={eqPresetId}

@@ -1,15 +1,15 @@
 export type NavSection =
-  | 'browser'
-  | 'engine'
-  | 'source'
-  | 'build'
+  | 'youtube'
+  | 'music'
+  | 'radio'
+  | 'native-android'
   | 'private-dns';
 
 export type UpstreamDnsId = 'adguard' | 'cloudflare' | 'quad9' | 'mullvad';
 
-export type ToolbarStyle = 'bottom-compact' | 'bottom-split' | 'top-classic';
+export type AndroidTargetType = 'library' | 'application';
 
-export type BrowserThemeMode = 'dark' | 'light' | 'system';
+export type NativeThemeMode = 'dark' | 'light' | 'system';
 
 export interface FilterListOption {
   id: string;
@@ -35,42 +35,30 @@ export interface UpstreamDnsOption {
 export interface ProjectConfig {
   appName: string;
   packageName: string;
-  homeUrl: string;
-  toolbarStyle: ToolbarStyle;
-  themeMode: BrowserThemeMode;
-  enableWebViewAdBlock: boolean;
-  enableCosmeticFilter: boolean;
-  enableLocalDnsVpn: boolean;
-  dnsOnlyRouting: boolean;
-  upstreamDns: UpstreamDnsId;
-  enableDohFallback: boolean;
+  moduleName: string;
+  targetType: AndroidTargetType;
+  themeMode: NativeThemeMode;
+  enableNewPipeExtractor: boolean;
+  enableSponsorBlock: boolean;
+  enableReturnYouTubeDislike: boolean;
+  enableDeArrow: boolean;
+  enableSyncedLyrics: boolean;
+  enableOledBlack: boolean;
+  enableSleepTimer: boolean;
+  enableBackgroundAudio: boolean;
   enablePiP: boolean;
-  enableCustomMediaControls: boolean;
-  defaultSubtitleSizePx: number;
-  defaultPlaybackSpeed: number;
   enableGestureControls: boolean;
-  enableDataSaver: boolean;
-  enableBiometricLock: boolean;
-  enableBackgroundAudioFix: boolean;
-  selectedFilterLists: string[];
-  customBlacklist: string[];
-  customWhitelist: string[];
+  enableRadioModule: boolean;
+  defaultPlaybackSpeed: number;
+  preferredQuality: '2160p' | '1440p' | '1080p' | '720p';
+  minSdk: number;
+  targetSdk: number;
 }
 
 export interface GeneratedFile {
   path: string;
   language: 'kotlin' | 'xml' | 'gradle' | 'markdown' | 'text' | 'properties';
-  category: 'Gradle' | 'Manifest & Res' | 'Browser & UI' | 'VPN & DNS' | 'Docs';
+  category: 'Gradle' | 'Manifest & Res' | 'Native API' | 'ExoPlayer' | 'Compose UI' | 'Docs';
   summary: string;
   content: string;
-}
-
-export interface RuleTestResult {
-  rawInput: string;
-  normalizedDomain: string;
-  decision: 'blocked' | 'allowed';
-  matchedBy: string;
-  layer: 'Whitelist' | 'Custom Blacklist' | 'WebView + Local DNS' | 'Direct Pass-through';
-  lookupTimeMs: number;
-  note: string;
 }

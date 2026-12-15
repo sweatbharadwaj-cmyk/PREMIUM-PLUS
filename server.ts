@@ -15,6 +15,7 @@ import {
   type RadioDirectoryRecord,
 } from './src/lib/radioDirectory.ts';
 import { sortVideosByRecency } from './src/lib/videoRecency.ts';
+import { parseYouTubeChannelAtomXml } from './src/lib/subscriptionsStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +30,7 @@ interface MediaItemPayload {
   id: string;
   title: string;
   channel: string;
+  channelId?: string;
   channelAvatar?: string;
   views: string;
   publishedAt: string;
@@ -58,6 +60,30 @@ interface CacheEntry<T> {
 
 const feedCache = new Map<string, CacheEntry<MediaItemPayload[]>>();
 const CACHE_TTL_MS = 4 * 60 * 1000;
+const recentVideoPool: MediaItemPayload[] = [];
+const recentVideoPoolIds = new Set<string>();
+
+function rememberRealVideos(items: MediaItemPayload[]) {
+  for (const item of items) {
+    if (!item?.id || recentVideoPoolIds.has(item.id)) continue;
+    recentVideoPoolIds.add(item.id);
+    recentVideoPool.push(item);
+    if (recentVideoPool.length > 240) {
+      const removed = recentVideoPool.shift();
+      if (removed) recentVideoPoolIds.delete(removed.id);
+    }
+  }
+}
+
+function getPoolFallbackSlice(page: number, limit = 16): MediaItemPayload[] {
+  if (recentVideoPool.length === 0) return [];
+  const start = (page * limit) % recentVideoPool.length;
+  const out: MediaItemPayload[] = [];
+  for (let i = 0; i < Math.min(limit, recentVideoPool.length); i++) {
+    out.push(recentVideoPool[(start + i) % recentVideoPool.length]);
+  }
+  return out;
+}
 
 function getCached(key: string): MediaItemPayload[] | null {
   const entry = feedCache.get(key);
@@ -71,6 +97,7 @@ function getCached(key: string): MediaItemPayload[] | null {
 
 function setCached(key: string, data: MediaItemPayload[]) {
   if (data.length === 0) return;
+  rememberRealVideos(data);
   feedCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, data });
 }
 
@@ -169,10 +196,35 @@ function parseYouTubeVideoTree(
         )?.thumbnails as Array<{ url?: string }> | undefined;
         const channelAvatar = chanThumbArr?.[chanThumbArr.length - 1]?.url;
 
+        const ownerBrowseId = (
+          (
+            ((vr.ownerText as Record<string, unknown> | undefined)?.runs as
+              | Array<Record<string, unknown>>
+              | undefined)?.[0]?.navigationEndpoint as Record<string, unknown> | undefined
+          )?.browseEndpoint as Record<string, unknown> | undefined
+        )?.browseId;
+        const thumbBrowseId = (
+          (
+            (
+              (vr.channelThumbnailSupportedRenderers as Record<string, unknown> | undefined)
+                ?.channelThumbnailWithLinkRenderer as Record<string, unknown> | undefined
+            )?.navigationEndpoint as Record<string, unknown> | undefined
+          )?.browseEndpoint as Record<string, unknown> | undefined
+        )?.browseId;
+        const rawChannelId =
+          typeof ownerBrowseId === 'string'
+            ? ownerBrowseId
+            : typeof thumbBrowseId === 'string'
+              ? thumbBrowseId
+              : undefined;
+        const channelId =
+          rawChannelId && /^UC[A-Za-z0-9_-]{18,}$/.test(rawChannelId) ? rawChannelId : undefined;
+
         results.push({
           id: videoId,
           title,
           channel,
+          channelId,
           channelAvatar,
           views,
           publishedAt,
@@ -234,7 +286,7 @@ async function fetchYouTubeInnertubeSearch(
   recencyFilter: YouTubeRecencyFilter = null
 ): Promise<MediaItemPayload[]> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6500);
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const body: Record<string, unknown> = {
       context: {
@@ -294,7 +346,7 @@ async function fetchLiveYouTubeVideos(
   if (innertubeItems.length > 0) return innertubeItems;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const sp = liveOnly
       ? '&sp=EgJAAQ%253D%253D'
@@ -1242,7 +1294,7 @@ async function startServer() {
         fetchLiveYouTubeVideos(q2, 'For You', 18, false, page === 0 ? 'month' : null),
       ]);
       const merged = interleaveUnique([b1, b2], 32);
-      const items = sortVideosByRecency(merged);
+      const items = merged.length > 0 ? sortVideosByRecency(merged) : getPoolFallbackSlice(page, 20);
       setCached(fallbackKey, items);
       res.json({ personalized: false, page, hasMore: true, items });
       return;
@@ -1293,7 +1345,7 @@ async function startServer() {
 
     const batches = await Promise.all(topicFetchPromises);
     const merged = interleaveUnique(batches, 32);
-    const finalItems = sortVideosByRecency(merged);
+    const finalItems = merged.length > 0 ? sortVideosByRecency(merged) : getPoolFallbackSlice(page, 20);
     setCached(cacheKey, finalItems);
     res.json({ personalized: true, topics: topicList, page, hasMore: true, items: finalItems });
   });
@@ -1360,7 +1412,7 @@ async function startServer() {
       fetchLiveYouTubeVideos(q2, category, 18, Boolean(config.liveOnly), secondaryRecency),
     ]);
     const merged = interleaveUnique([b1, b2], 32);
-    const items = sortVideosByRecency(merged);
+    const items = merged.length > 0 ? sortVideosByRecency(merged) : getPoolFallbackSlice(page, 20);
     setCached(cacheKey, items);
     res.json({ category, page, hasMore: true, items });
   });
@@ -1395,6 +1447,207 @@ async function startServer() {
     const items = interleaveUnique([b1, b2], 32);
     setCached(cacheKey, items);
     res.json({ query: q, page, hasMore: true, items });
+  });
+
+  // 2b. Live YouTube Channel Search (Zero API Key / Zero OAuth 403 — works for every Gmail!)
+  app.get('/api/youtube/channels/search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q || q.length > 100) {
+      res.status(400).json({ error: 'Channel search query is required', channels: [] });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    try {
+      // sp=EgIQAg%3D%3D is YouTube's official Channels-only search filter
+      const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAg%3D%3D&hl=en&gl=IN`;
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'en-IN,en;q=0.9,hi;q=0.8',
+          Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+667',
+        },
+      });
+      if (!response.ok) {
+        res.json({ query: q, channels: [] });
+        return;
+      }
+      const html = await response.text();
+      const marker = 'var ytInitialData = ';
+      const start = html.indexOf(marker);
+      if (start === -1) {
+        res.json({ query: q, channels: [] });
+        return;
+      }
+      const jsonStart = start + marker.length;
+      const endScript = html.indexOf(';</script>', jsonStart);
+      if (endScript === -1) {
+        res.json({ query: q, channels: [] });
+        return;
+      }
+
+      const data = JSON.parse(html.slice(jsonStart, endScript)) as unknown;
+      const channels: Array<{
+        channelId: string;
+        title: string;
+        handle?: string;
+        avatarUrl?: string;
+        subscriberCount?: string;
+      }> = [];
+      const seen = new Set<string>();
+
+      const walk = (node: unknown) => {
+        if (!node || typeof node !== 'object' || channels.length >= 16) return;
+        if (Array.isArray(node)) {
+          for (const child of node) walk(child);
+          return;
+        }
+        const obj = node as Record<string, unknown>;
+        if (obj.channelRenderer && typeof obj.channelRenderer === 'object') {
+          const cr = obj.channelRenderer as Record<string, unknown>;
+          const channelId = typeof cr.channelId === 'string' ? cr.channelId.trim() : '';
+          if (/^UC[A-Za-z0-9_-]{18,}$/.test(channelId) && !seen.has(channelId)) {
+            seen.add(channelId);
+            const title = extractText(cr.title) || 'YouTube Channel';
+            const subText1 = extractText(cr.subscriberCountText);
+            const subText2 = extractText(cr.videoCountText);
+            const handle = subText1.startsWith('@') ? subText1 : undefined;
+            const subscriberCount = subText1.startsWith('@')
+              ? subText2 || undefined
+              : subText1 || undefined;
+            const thumbArr = ((cr.thumbnail as Record<string, unknown> | undefined)?.thumbnails ??
+              []) as Array<{ url?: string }>;
+            let avatarUrl = thumbArr[thumbArr.length - 1]?.url;
+            if (avatarUrl && avatarUrl.startsWith('//')) {
+              avatarUrl = `https:${avatarUrl}`;
+            }
+            channels.push({
+              channelId,
+              title,
+              handle,
+              avatarUrl,
+              subscriberCount,
+            });
+          }
+          return;
+        }
+        for (const val of Object.values(obj)) {
+          if (val && typeof val === 'object') walk(val);
+        }
+      };
+
+      walk(data);
+      res.json({ query: q, channels });
+    } catch {
+      res.json({ query: q, channels: [] });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // 2c. Live Subscribed Channels Feed (Official YouTube Public Channel Atom XML + Live Channel Fallback)
+  app.get('/api/youtube/subscriptions/feed', async (req, res) => {
+    const rawIds = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const rawNames = typeof req.query.names === 'string' ? req.query.names : '';
+    const bypassCache = req.query.refresh === '1';
+
+    const channelIds = Array.from(
+      new Set(
+        rawIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => /^UC[A-Za-z0-9_-]{18,}$/.test(s))
+      )
+    ).slice(0, 24);
+
+    const channelNames = Array.from(
+      new Set(
+        rawNames
+          .split('|')
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 2 && s.length <= 80)
+      )
+    ).slice(0, 8);
+
+    if (channelIds.length === 0 && channelNames.length === 0) {
+      res.json({ items: [], hasMore: false });
+      return;
+    }
+
+    const cacheKey = `yt_subs_feed_v1:${channelIds.join(',')}|${channelNames.join('|').toLowerCase()}`;
+    const cached = bypassCache ? null : getCached(cacheKey);
+    if (cached) {
+      res.json({ items: cached, hasMore: false });
+      return;
+    }
+
+    const fetchChannelAtom = async (channelId: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5500);
+      try {
+        const resp = await fetch(
+          `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`,
+          {
+            signal: controller.signal,
+            headers: { 'User-Agent': BROWSER_UA },
+          }
+        );
+        if (!resp.ok) return [];
+        const xml = await resp.text();
+        return parseYouTubeChannelAtomXml(xml);
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const [atomBatches, nameBatches] = await Promise.all([
+      Promise.all(channelIds.map((id) => fetchChannelAtom(id))),
+      Promise.all(
+        channelNames.map((name) => fetchLiveYouTubeVideos(`${name} latest video`, 'Subscriptions', 6))
+      ),
+    ]);
+
+    const combinedAtom = atomBatches
+      .flat()
+      .sort((a, b) => b.publishedTimestamp - a.publishedTimestamp);
+
+    const seen = new Set<string>();
+    const items: MediaItemPayload[] = [];
+
+    for (const v of combinedAtom) {
+      if (!v.id || seen.has(v.id)) continue;
+      seen.add(v.id);
+      items.push({
+        id: v.id,
+        title: v.title,
+        channel: v.channel,
+        channelId: v.channelId,
+        views: v.views,
+        publishedAt: v.publishedAt,
+        duration: v.duration,
+        thumbnail: v.thumbnail,
+        category: 'Subscriptions',
+        kind: 'video',
+        isLive: v.isLive,
+      });
+      if (items.length >= 48) break;
+    }
+
+    for (const batch of nameBatches) {
+      for (const v of batch) {
+        if (!v.id || seen.has(v.id)) continue;
+        seen.add(v.id);
+        items.push({ ...v, category: 'Subscriptions' });
+        if (items.length >= 60) break;
+      }
+    }
+
+    setCached(cacheKey, items);
+    res.json({ items, hasMore: false });
   });
 
   // 3. Live YouTube Search Autocomplete Suggestions
@@ -1477,6 +1730,184 @@ async function startServer() {
       res.json({ segments });
     } catch {
       res.json({ segments: [] });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // 4b. Return YouTube Dislike (RYD) API Proxy — PipePipe & ReVanced Ecosystem
+  const rydCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+  app.get('/api/youtube/ryd', async (req, res) => {
+    const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      res.json({ available: false, likes: 0, dislikes: 0, rating: 0 });
+      return;
+    }
+    const cached = rydCache.get(videoId);
+    if (cached && Date.now() < cached.expiresAt) {
+      res.json(cached.data);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const response = await fetch(
+        `https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(videoId)}`,
+        {
+          signal: controller.signal,
+          headers: { Accept: 'application/json', 'User-Agent': 'PremiumPlusNative/2.0' },
+        }
+      );
+      if (!response.ok) {
+        res.json({ available: false, likes: 0, dislikes: 0, rating: 0 });
+        return;
+      }
+      const raw = (await response.json()) as {
+        likes?: number;
+        dislikes?: number;
+        rating?: number;
+        viewCount?: number;
+      };
+      const payload = {
+        available: true,
+        likes: Number.isFinite(raw.likes) ? Number(raw.likes) : 0,
+        dislikes: Number.isFinite(raw.dislikes) ? Number(raw.dislikes) : 0,
+        rating: Number.isFinite(raw.rating) ? Number(raw.rating) : 0,
+        viewCount: Number.isFinite(raw.viewCount) ? Number(raw.viewCount) : 0,
+      };
+      rydCache.set(videoId, { expiresAt: Date.now() + 10 * 60 * 1000, data: payload });
+      res.json(payload);
+    } catch {
+      res.json({ available: false, likes: 0, dislikes: 0, rating: 0 });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // 4c. DeArrow Anti-Clickbait Clean Titles API Proxy — LibreTube & SponsorBlock Ecosystem
+  const deArrowCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+  app.get('/api/youtube/dearrow', async (req, res) => {
+    const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      res.json({ available: false, title: null });
+      return;
+    }
+    const cached = deArrowCache.get(videoId);
+    if (cached && Date.now() < cached.expiresAt) {
+      res.json(cached.data);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const response = await fetch(
+        `https://sponsor.ajay.app/api/branding?videoID=${encodeURIComponent(videoId)}`,
+        {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        }
+      );
+      if (!response.ok) {
+        res.json({ available: false, title: null });
+        return;
+      }
+      const raw = (await response.json()) as {
+        titles?: Array<{ title?: string; votes?: number; locked?: boolean; original?: boolean }>;
+      };
+      const best = Array.isArray(raw.titles)
+        ? raw.titles.find((t) => typeof t.title === 'string' && t.title.trim().length > 0 && !t.original)
+        : undefined;
+      const payload = best?.title
+        ? {
+            available: true,
+            title: best.title.replace(/^>/, '').trim(),
+            votes: Number(best.votes ?? 0),
+            locked: Boolean(best.locked),
+          }
+        : { available: false, title: null };
+      deArrowCache.set(videoId, { expiresAt: Date.now() + 10 * 60 * 1000, data: payload });
+      res.json(payload);
+    } catch {
+      res.json({ available: false, title: null });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // 4d. LRCLIB Synced Lyrics Proxy — OuterTune / SimpMusic / InnerTune Ecosystem
+  const lyricsCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+  app.get('/api/music/lyrics', async (req, res) => {
+    const rawTitle = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 160) : '';
+    const rawArtist = typeof req.query.artist === 'string' ? req.query.artist.trim().slice(0, 120) : '';
+    const rawDuration = Number(req.query.duration);
+    if (!rawTitle) {
+      res.json({ available: false, syncedLyrics: '', plainLyrics: '' });
+      return;
+    }
+
+    const cleanTitle = rawTitle
+      .replace(/\[[^\]]*\]|\([^)]*(?:official|video|audio|lyrical|lyrics|4k|hd|full|song|remix|status|live)[^)]*\)/gi, ' ')
+      .replace(/\|.*$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cacheKey = `${cleanTitle.toLowerCase()}::${rawArtist.toLowerCase()}`;
+    const cached = lyricsCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      res.json(cached.data);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const qs = new URLSearchParams({ q: `${cleanTitle} ${rawArtist}`.trim() });
+      const response = await fetch(`https://lrclib.net/api/search?${qs.toString()}`, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'PremiumPlusNative/2.0 (OuterTune/SimpMusic Lyrics Engine)',
+        },
+      });
+      if (!response.ok) {
+        res.json({ available: false, syncedLyrics: '', plainLyrics: '' });
+        return;
+      }
+      const list = (await response.json()) as Array<{
+        trackName?: string;
+        artistName?: string;
+        duration?: number;
+        syncedLyrics?: string | null;
+        plainLyrics?: string | null;
+      }>;
+      if (!Array.isArray(list) || list.length === 0) {
+        res.json({ available: false, syncedLyrics: '', plainLyrics: '' });
+        return;
+      }
+      // Prefer entries with syncedLyrics and closest duration when duration is known
+      const sorted = [...list].sort((a, b) => {
+        const aSync = a.syncedLyrics ? 1 : 0;
+        const bSync = b.syncedLyrics ? 1 : 0;
+        if (aSync !== bSync) return bSync - aSync;
+        if (Number.isFinite(rawDuration) && rawDuration > 20) {
+          const da = Math.abs((a.duration ?? rawDuration) - rawDuration);
+          const db = Math.abs((b.duration ?? rawDuration) - rawDuration);
+          return da - db;
+        }
+        return 0;
+      });
+      const top = sorted[0];
+      const payload = {
+        available: Boolean(top?.syncedLyrics || top?.plainLyrics),
+        syncedLyrics: typeof top?.syncedLyrics === 'string' ? top.syncedLyrics : '',
+        plainLyrics: typeof top?.plainLyrics === 'string' ? top.plainLyrics : '',
+        trackName: top?.trackName || cleanTitle,
+        artistName: top?.artistName || rawArtist,
+        source: 'LRCLIB',
+      };
+      lyricsCache.set(cacheKey, { expiresAt: Date.now() + 15 * 60 * 1000, data: payload });
+      res.json(payload);
+    } catch {
+      res.json({ available: false, syncedLyrics: '', plainLyrics: '' });
     } finally {
       clearTimeout(timer);
     }
@@ -3988,14 +4419,69 @@ async function startServer() {
       );
     } else {
       categoryRbUrls.push(
+        'https://de1.api.radio-browser.info/json/stations/search?countrycode=IN&language=hindi&limit=80&order=clickcount&reverse=true&hidebroken=true',
         'https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/IN?limit=45&order=clickcount&reverse=true&hidebroken=true'
       );
     }
 
-    const [githubStations, airStations, ytLiveStations, rbExtras] = await Promise.all([
+    const fetchJungulerHindiM3u = async (): Promise<RadioStationPayload[]> => {
+      if (category === 'YouTube Live' || category === 'Pakistani Music' || category === 'English') {
+        return [];
+      }
+      const m3uCacheKey = 'junguler_india_m3u_v1';
+      const hit = radioDirectoryCache.get(m3uCacheKey);
+      if (hit && Date.now() < hit.expiresAt) return hit.data;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const m3uRes = await fetch(
+          'https://raw.githubusercontent.com/junguler/m3u-radio-music-playlists/main/india.m3u',
+          { signal: controller.signal, headers: { 'User-Agent': 'PremiumPlusNative/2.0' } }
+        );
+        if (!m3uRes.ok) return [];
+        const text = await m3uRes.text();
+        const entries = parseM3uPlaylist(text).slice(0, 60);
+        const mapped: RadioStationPayload[] = entries
+          .filter((e) => /^https?:\/\//i.test(e.url))
+          .map((e, idx) => {
+            const classified = classifyRadioCategories(e.name, e.groupTitle || 'hindi india');
+            return {
+              id: `junguler-in-${idx}-${e.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 28)}`,
+              name: e.name,
+              tagline: e.groupTitle ? `${e.groupTitle} · India FM` : 'Curated Hindi & India M3U Radio',
+              category: classified.primary,
+              categories: classified.categories,
+              city: 'India',
+              language: 'Hindi',
+              frequency: 'LIVE FM',
+              streamUrl: e.url,
+              fallbackUrls: [],
+              favicon: e.logo || '',
+              source: 'RadioDroid M3U',
+              bitrate: 128,
+              codec: 'MP3',
+              votes: 180,
+              accentFrom: '#0ea5e9',
+              accentTo: '#6366f1',
+            };
+          });
+        if (mapped.length > 0) {
+          radioDirectoryCache.set(m3uCacheKey, { expiresAt: Date.now() + 20 * 60 * 1000, data: mapped });
+        }
+        return mapped;
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const [githubStations, airStations, ytLiveStations, jungulerStations, rbExtras] = await Promise.all([
       category === 'YouTube Live' ? Promise.resolve([] as RadioStationPayload[]) : fetchGithubIptvAudioStations(),
       category === 'YouTube Live' ? Promise.resolve([] as RadioStationPayload[]) : fetchLiveAllIndiaRadioStations(),
       fetchYoutubeLiveRadioChannels(category, bypassCache),
+      fetchJungulerHindiM3u(),
       Promise.all(
         categoryRbUrls.map(async (apiUrl) => {
           const controller = new AbortController();
@@ -4031,6 +4517,7 @@ async function startServer() {
       ...CURATED_INDIAN_RADIO_STATIONS,
       ...airStations,
       ...githubStations,
+      ...jungulerStations,
       ...rbExtras,
     ].filter((st) => st.youtubeVideoId || !isRadioStreamMarkedDead(st.streamUrl));
 

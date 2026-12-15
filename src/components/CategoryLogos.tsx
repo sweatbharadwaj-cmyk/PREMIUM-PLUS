@@ -27,6 +27,24 @@ export function CategoryLogo({ category, className = 'w-7 h-7 sm:w-8 sm:h-8 shri
         </svg>
       );
 
+    case 'Subscriptions':
+      return (
+        <svg viewBox="0 0 32 32" className={className} fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="cat-subs-c" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#EF4444" />
+              <stop offset="55%" stopColor="#DC2626" />
+              <stop offset="100%" stopColor="#991B1B" />
+            </linearGradient>
+          </defs>
+          <circle cx="16" cy="16" r="14.5" fill="url(#cat-subs-c)" />
+          <rect x="10.5" y="7.5" width="11" height="2" rx="1" fill="#FCA5A5" />
+          <rect x="8.5" y="11" width="15" height="2" rx="1" fill="#FECACA" />
+          <rect x="7" y="14.5" width="18" height="10.5" rx="2.6" fill="#FFFFFF" />
+          <path d="M14.2 17.5L19 19.75L14.2 22V17.5Z" fill="#DC2626" />
+        </svg>
+      );
+
     case 'Motivation':
       return (
         <svg viewBox="0 0 32 32" className={className} fill="none" aria-hidden="true">

@@ -36,6 +36,7 @@ import { orderSavedAccounts, type SavedGoogleAccount } from '../lib/accountManag
 import type { UserInterestProfile } from '../lib/recommendEngine';
 import type { GlobalAppTheme } from '../lib/themeCatalog';
 import type { AspectMode } from './MxVideoPlayer';
+import { NativeAndroidExportPanel } from './NativeAndroidExportPanel';
 
 export interface UserAccount {
   uid: string;
@@ -98,7 +99,7 @@ interface YouSettingsDrawerProps {
   initialTab?: HubTab;
 }
 
-export type HubTab = 'account' | 'queue' | 'algorithm' | 'history' | 'dns';
+export type HubTab = 'account' | 'native' | 'queue' | 'algorithm' | 'history' | 'dns';
 
 function GoogleGIcon() {
   return (
@@ -215,13 +216,13 @@ export function YouSettingsDrawer({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-5 overscroll-none">
       <div
-        className="fixed inset-0 bg-sky-950/10 touch-none"
+        className="fixed inset-0 bg-slate-950/35 backdrop-blur-sm touch-none"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* Full Crystal Glass U Hub Modal */}
-      <aside className="relative z-10 w-full max-w-2xl max-h-[86dvh] crystal-glass-strong rounded-3xl flex flex-col overflow-hidden overscroll-contain">
+      <aside className="relative z-10 w-full max-w-3xl max-h-[88dvh] bg-white/85 backdrop-blur-2xl border border-white/90 shadow-[0_24px_64px_-16px_rgba(15,23,42,0.45)] rounded-3xl flex flex-col overflow-hidden overscroll-contain">
         {/* Header */}
         <div className="px-5 sm:px-6 py-4 border-b border-white/55 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -263,6 +264,7 @@ export function YouSettingsDrawer({
         <div className="px-5 sm:px-6 py-3 border-b border-white/45 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
           {[
             { id: 'account' as const, label: 'Account & App', icon: SlidersHorizontal },
+            { id: 'native' as const, label: 'Native Android', icon: Smartphone },
             { id: 'queue' as const, label: `Queue (${savedQueue.length})`, icon: ListVideo },
             { id: 'algorithm' as const, label: 'My Algorithm', icon: Sparkles },
             { id: 'history' as const, label: `History (${watchHistory.length})`, icon: History },
@@ -840,6 +842,8 @@ export function YouSettingsDrawer({
               </section>
             </>
           )}
+
+          {tab === 'native' && <NativeAndroidExportPanel />}
 
           {tab === 'algorithm' && (
             <section className="crystal-glass rounded-2xl p-4 sm:p-5 space-y-5">

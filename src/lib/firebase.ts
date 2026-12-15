@@ -8,14 +8,27 @@ import {
   setPersistence,
   signInWithPopup,
   signOut,
+  type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+const configuredFirestoreDbId =
+  'firestoreDatabaseId' in firebaseConfig &&
+  typeof (firebaseConfig as { firestoreDatabaseId?: unknown }).firestoreDatabaseId === 'string' &&
+  (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId.trim().length > 0
+    ? (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId.trim()
+    : undefined;
+
+export const hasFirestoreDatabase = Boolean(configuredFirestoreDbId);
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = configuredFirestoreDbId
+  ? getFirestore(app, configuredFirestoreDbId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 
+// Standard Firebase Google Sign-In (basic OpenID profile + email only — works for any Gmail account)
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -86,6 +99,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!hasFirestoreDatabase) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -102,17 +116,24 @@ export interface GoogleSignInOptions {
   forceSelectAccount?: boolean;
 }
 
-export async function signInWithGoogleAccount(options: GoogleSignInOptions = {}) {
+export async function signInWithGoogleAccount(
+  options: GoogleSignInOptions = {}
+): Promise<User> {
   await ensureAuthPersistence();
   const provider = new GoogleAuthProvider();
-  const params: Record<string, string> = {
-    prompt: 'select_account',
-  };
+  const params: Record<string, string> = {};
   if (options.loginHint?.trim()) {
     params.login_hint = options.loginHint.trim();
   }
-  provider.setCustomParameters(params);
-  return signInWithPopup(auth, provider);
+  if (options.forceSelectAccount !== false) {
+    params.prompt = 'select_account';
+  }
+  if (Object.keys(params).length > 0) {
+    provider.setCustomParameters(params);
+  }
+
+  const result = await signInWithPopup(auth, provider);
+  return result.user;
 }
 
 export async function signOutGoogleAccount() {
@@ -134,7 +155,10 @@ export function formatGoogleAuthError(err: unknown): string {
     code === 'auth/cancelled-popup-request' ||
     msg.includes('popup-closed-by-user')
   ) {
-    return 'Google Sign-In popup closed before completing. Tap Sign in with Google again or continue in Guest Mode.';
+    return 'Google Sign-In popup closed before completing. Tap Sign in with Google again or continue watching directly.';
+  }
+  if (msg.includes('access_denied') || msg.includes('403')) {
+    return 'Google OAuth consent screen is still in Testing mode on your Google Cloud project. Click "Publish App" once under Google Cloud Console -> Google Auth Platform -> Audience to allow every Gmail account.';
   }
   if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
@@ -147,7 +171,7 @@ export function formatGoogleAuthError(err: unknown): string {
     return 'Network error while connecting to Google Sign-In. Check your internet connection and retry.';
   }
   if (code) {
-    return `Google Sign-In could not finish (${code}). Please retry or open in a full browser tab.`;
+    return `Google Sign-In could not finish (${code}). Please retry or continue watching directly.`;
   }
   return 'Could not complete Google Sign-In right now. Please allow popups and try again.';
 }

@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
+  FileText,
   Film,
+  Gauge,
   Headphones,
   Layers,
   ListPlus,
@@ -12,6 +14,7 @@ import {
   Mic,
   MicOff,
   Minus,
+  Moon,
   Music2,
   Palette,
   Pause,
@@ -44,6 +47,12 @@ import {
   type SpeechRecognitionController,
 } from '../lib/speechSearch';
 import type { GlobalAppTheme } from '../lib/themeCatalog';
+import {
+  formatSleepTimerRemaining,
+  getActiveLyricIndex,
+  parseLrcLyrics,
+  type SyncedLyricLine,
+} from '../lib/nativeExtras';
 import { formatTimecode } from '../lib/ytApi';
 import { AcousticFxButton } from './AcousticFxButton';
 import { MusicMoodLogo } from './CategoryLogos';
@@ -90,6 +99,8 @@ interface YtMusicViewProps {
   onLoadMoreMusic: () => void;
   loadingMore?: boolean;
   hasMore?: boolean;
+  playbackRate?: number;
+  onChangePlaybackRate?: (rate: number) => void;
 }
 
 
@@ -186,6 +197,8 @@ export function YtMusicView({
   onLoadMoreMusic,
   loadingMore = false,
   hasMore = true,
+  playbackRate = 1,
+  onChangePlaybackRate,
 }: YtMusicViewProps) {
   const activeHub =
     MUSIC_PLATFORM_HUBS.find((h) => h.id === selectedPlatform) || MUSIC_PLATFORM_HUBS[0];
@@ -199,6 +212,16 @@ export function YtMusicView({
   const [listening, setListening] = useState(false);
   const [ottMenuOpen, setOttMenuOpen] = useState(false);
   const [signInPromptTrack, setSignInPromptTrack] = useState<VideoItem | null>(null);
+
+  // OuterTune / SimpMusic / InnerTune Native Extras: Synced Lyrics + Sleep Timer + Tempo
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [syncedLines, setSyncedLines] = useState<SyncedLyricLine[]>([]);
+  const [plainLyrics, setPlainLyrics] = useState('');
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [tempoMenuOpen, setTempoMenuOpen] = useState(false);
+  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionController | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -259,6 +282,62 @@ export function YtMusicView({
     if (!activeTrack) return;
     setWingStyleIndex((prev) => (prev + 1) % 5);
   }, [activeTrack?.id]);
+
+  // Fetch LRCLIB Synced Lyrics whenever Lyrics panel is open & track changes
+  useEffect(() => {
+    if (!lyricsOpen || !activeTrack) return;
+    let cancelled = false;
+    setLyricsLoading(true);
+    setSyncedLines([]);
+    setPlainLyrics('');
+    const qs = new URLSearchParams({
+      title: activeTrack.title,
+      artist: activeTrack.channel,
+      duration: duration > 0 ? String(Math.round(duration)) : '',
+    });
+    fetch(`/api/music/lyrics?${qs.toString()}`)
+      .then((r) => r.json() as Promise<{ syncedLyrics?: string; plainLyrics?: string }>)
+      .then((data) => {
+        if (cancelled) return;
+        const parsed = data.syncedLyrics ? parseLrcLyrics(data.syncedLyrics) : [];
+        setSyncedLines(parsed);
+        setPlainLyrics(data.plainLyrics || '');
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLyricsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lyricsOpen, activeTrack?.id, activeTrack?.title, activeTrack?.channel]);
+
+  const activeLyricIdx = useMemo(
+    () => getActiveLyricIndex(syncedLines, currentTime),
+    [syncedLines, currentTime]
+  );
+
+  useEffect(() => {
+    if (lyricsOpen && activeLyricIdx >= 0 && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [lyricsOpen, activeLyricIdx]);
+
+  // Sleep Timer Countdown (SimpMusic / OuterTune) — automatically pauses music when timer ends
+  useEffect(() => {
+    if (sleepRemainingSec <= 0) return;
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          if (isPlaying) onTogglePlay();
+          setFxFeedback('Sleep Timer finished · Music paused');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepRemainingSec, isPlaying, onTogglePlay]);
 
   // Automatic Unlimited Infinite Scroll (works in BOTH Guest & Sign-In mode without signing in!)
   useEffect(() => {
@@ -699,7 +778,138 @@ export function YtMusicView({
                     </button>
                   </div>
 
-                  <div className="inline-flex items-center gap-2.5">
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLyricsOpen((v) => !v)}
+                      className="flex flex-col items-center gap-0.5 group"
+                      aria-label="Toggle Synced Lyrics"
+                      title="LRCLIB Synced Lyrics (OuterTune / SimpMusic)"
+                    >
+                      <span
+                        className={`w-10 h-10 rounded-full flex items-center justify-center group-hover:scale-105 transition-transform ${
+                          lyricsOpen
+                            ? 'vision-3d-orb-active text-cyan-200'
+                            : 'vision-3d-orb text-white'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4 mx-icon-shadow" />
+                      </span>
+                      <span className="text-[9.5px] font-extrabold text-white/85 tracking-wide">
+                        Lyrics
+                      </span>
+                    </button>
+
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSleepMenuOpen((v) => !v);
+                          setTempoMenuOpen(false);
+                        }}
+                        className="flex flex-col items-center gap-0.5 group"
+                        aria-label="Music Sleep Timer"
+                        title="Sleep Timer (Auto-Pause)"
+                      >
+                        <span
+                          className={`w-10 h-10 rounded-full flex items-center justify-center group-hover:scale-105 transition-transform ${
+                            sleepRemainingSec > 0
+                              ? 'vision-3d-orb-active text-amber-200'
+                              : 'vision-3d-orb text-white'
+                          }`}
+                        >
+                          <Moon className="w-4 h-4 mx-icon-shadow" />
+                        </span>
+                        <span className="text-[9.5px] font-extrabold text-white/85 tracking-wide font-mono">
+                          {sleepRemainingSec > 0
+                            ? formatSleepTimerRemaining(sleepRemainingSec)
+                            : 'Sleep'}
+                        </span>
+                      </button>
+                      {sleepMenuOpen && (
+                        <div className="absolute right-0 top-[calc(100%+6px)] z-30 w-36 rounded-2xl bg-slate-950/92 border border-white/25 backdrop-blur-xl p-1.5 shadow-xl space-y-1">
+                          {[15, 30, 45, 60].map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => {
+                                setSleepRemainingSec(mins * 60);
+                                setSleepMenuOpen(false);
+                                setFxFeedback(`Sleep Timer · ${mins}m`);
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-bold text-white hover:bg-white/15 flex items-center justify-between"
+                            >
+                              <span>{mins} min</span>
+                              <span className="text-[10px] text-cyan-300">Auto-pause</span>
+                            </button>
+                          ))}
+                          {sleepRemainingSec > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSleepRemainingSec(0);
+                                setSleepMenuOpen(false);
+                                setFxFeedback('Sleep Timer Off');
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-bold text-rose-300 hover:bg-rose-500/20"
+                            >
+                              Cancel Timer
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {onChangePlaybackRate && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTempoMenuOpen((v) => !v);
+                            setSleepMenuOpen(false);
+                          }}
+                          className="flex flex-col items-center gap-0.5 group"
+                          aria-label="Tempo and Speed"
+                          title="InnerTune Tempo / Playback Speed"
+                        >
+                          <span
+                            className={`w-10 h-10 rounded-full flex items-center justify-center group-hover:scale-105 transition-transform ${
+                              playbackRate !== 1
+                                ? 'vision-3d-orb-active text-emerald-200'
+                                : 'vision-3d-orb text-white'
+                            }`}
+                          >
+                            <Gauge className="w-4 h-4 mx-icon-shadow" />
+                          </span>
+                          <span className="text-[9.5px] font-extrabold text-white/85 tracking-wide font-mono">
+                            {playbackRate}x
+                          </span>
+                        </button>
+                        {tempoMenuOpen && (
+                          <div className="absolute right-0 top-[calc(100%+6px)] z-30 w-28 rounded-2xl bg-slate-950/92 border border-white/25 backdrop-blur-xl p-1.5 shadow-xl space-y-1">
+                            {[0.75, 0.85, 1, 1.15, 1.25, 1.5].map((rate) => (
+                              <button
+                                key={rate}
+                                type="button"
+                                onClick={() => {
+                                  onChangePlaybackRate(rate);
+                                  setTempoMenuOpen(false);
+                                  setFxFeedback(`Tempo · ${rate}x`);
+                                }}
+                                className={`w-full px-2.5 py-1 rounded-xl text-left text-xs font-mono font-bold ${
+                                  playbackRate === rate
+                                    ? 'bg-cyan-500/30 text-cyan-200'
+                                    : 'text-white hover:bg-white/15'
+                                }`}
+                              >
+                                {rate === 1 ? '1.0x Normal' : `${rate}x`}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <AcousticFxButton
                       activePresetId={eqPresetId}
                       onSelectPreset={handleSelectAcousticPreset}
@@ -722,7 +932,56 @@ export function YtMusicView({
                   </div>
                 </div>
 
-                {/* ROTATING HEADPHONE DISC + COSMIC WINGS */}
+                {/* SYNCED LYRICS STAGE (OuterTune / SimpMusic LRCLIB) OR COSMIC DISC */}
+                {lyricsOpen ? (
+                  <div className="rounded-2xl bg-black/45 border border-white/20 backdrop-blur-md p-3.5 h-56 overflow-y-auto space-y-2 text-center">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-cyan-200/90 pb-1 border-b border-white/15">
+                      <span>Synced Lyrics · LRCLIB</span>
+                      <button
+                        type="button"
+                        onClick={() => setLyricsOpen(false)}
+                        className="text-white/75 hover:text-white font-bold"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {lyricsLoading ? (
+                      <div className="h-36 flex items-center justify-center gap-2 text-xs text-white/80">
+                        <Loader2 className="w-4 h-4 animate-spin text-cyan-300" />
+                        <span>Fetching synced lyrics...</span>
+                      </div>
+                    ) : syncedLines.length > 0 ? (
+                      <div className="space-y-1.5 py-2">
+                        {syncedLines.map((line, i) => {
+                          const isActive = i === activeLyricIdx;
+                          return (
+                            <button
+                              key={`${line.timeSec}-${i}`}
+                              ref={isActive ? activeLyricRef : null}
+                              type="button"
+                              onClick={() => onSeek(line.timeSec)}
+                              className={`block w-full px-2 py-1 rounded-lg text-center transition-all ${
+                                isActive
+                                  ? 'text-sm sm:text-base font-extrabold text-cyan-200 bg-white/12 scale-[1.02]'
+                                  : 'text-xs font-medium text-white/65 hover:text-white/95'
+                              }`}
+                            >
+                              {line.text}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : plainLyrics ? (
+                      <pre className="whitespace-pre-wrap font-sans text-xs text-white/85 leading-relaxed py-1">
+                        {plainLyrics}
+                      </pre>
+                    ) : (
+                      <div className="h-36 flex items-center justify-center text-xs text-white/70">
+                        No synced lyrics found for this track yet.
+                      </div>
+                    )}
+                  </div>
+                ) : (
                 <CosmicMusicStage
                   artworkUrl={displayArtwork}
                   fallbackArtworkUrl={activeTrack.fallbackThumbnail}
@@ -733,6 +992,7 @@ export function YtMusicView({
                   wingStyleIndex={wingStyleIndex}
                   onImageError={() => setHeroImgSrc(activeTrack.fallbackThumbnail)}
                 />
+                )}
 
                 {/* Title & Active Acoustic Status */}
                 <div className="text-center space-y-1 px-2">

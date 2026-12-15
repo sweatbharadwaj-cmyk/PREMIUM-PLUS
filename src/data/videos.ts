@@ -2,6 +2,7 @@ export interface VideoItem {
   id: string;
   title: string;
   channel: string;
+  channelId?: string;
   channelInitials: string;
   channelAccent: string;
   channelAvatar?: string;
@@ -30,6 +31,7 @@ export interface VideoChapter {
 
 export const VIDEO_CATEGORIES = [
   'For You',
+  'Subscriptions',
   'Motivation',
   'AI',
   'Tech & Mobile',
