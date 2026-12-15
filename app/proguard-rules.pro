@@ -1,0 +1,3 @@
+-keepattributes *Annotation*, InnerClasses
+-keep class com.example.model.** { *; }
+-keep class androidx.media3.** { *; }

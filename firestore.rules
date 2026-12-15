@@ -1,351 +1,212 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Pillar 0: Global Default-Deny Safety Net
-    match /{document=**} {
-      allow read, write: if false;
-    }
 
-    // Pillar 3: Reusable Hardened Primitives
     function isSignedIn() {
       return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
-    }
-
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
-    function isValidVideoId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 32 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function incoming() {
-      return request.resource.data;
+    function isValidTimestampOnCreate(data) {
+      return data.createdAt is timestamp
+        && data.createdAt <= request.time
+        && data.updatedAt is timestamp
+        && data.updatedAt <= request.time;
     }
 
-    function existing() {
-      return resource.data;
-    }
-
-    function isBoundedStringList(arr, maxLen) {
-      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 160));
-    }
-
-    function isValidPrefs(prefs) {
-      return prefs is map
-        && prefs.keys().hasAll([
-          'playbackSpeed',
-          'brightness',
-          'volume',
-          'aspectMode',
-          'preferredQuality',
-          'autoplayNext',
-          'backgroundAudio',
-          'sponsorBlock'
-        ])
-        && prefs.keys().hasOnly([
-          'playbackSpeed',
-          'brightness',
-          'volume',
-          'aspectMode',
-          'preferredQuality',
-          'autoplayNext',
-          'backgroundAudio',
-          'sponsorBlock'
-        ])
-        && prefs.playbackSpeed is number && prefs.playbackSpeed >= 0.25 && prefs.playbackSpeed <= 4
-        && prefs.brightness is number && prefs.brightness >= 20 && prefs.brightness <= 200
-        && prefs.volume is number && prefs.volume >= 0 && prefs.volume <= 100
-        && prefs.aspectMode is string && prefs.aspectMode in ['fit', 'fill', 'stretch']
-        && prefs.preferredQuality is string && prefs.preferredQuality in ['hd2160', 'hd1440', 'hd1080']
-        && prefs.autoplayNext is bool
-        && prefs.backgroundAudio is bool
-        && prefs.sponsorBlock is bool;
+    function isValidTimestampOnUpdate(data, prev) {
+      return data.createdAt == prev.createdAt
+        && data.updatedAt is timestamp
+        && data.updatedAt <= request.time;
     }
 
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
-          'uid',
-          'displayName',
-          'email',
-          'photoURL',
-          'prefs',
-          'pinnedTopics',
-          'blockedChannels',
-          'hiddenVideoIds',
-          'recentSearches',
-          'topicWeights',
-          'channelWeights',
-          'createdAt',
-          'updatedAt'
+          'userId', 'themeId', 'acousticPresetId',
+          'pinnedTopics', 'blockedChannels', 'favoriteRadioIds', 'recentSearches',
+          'sponsorBlock', 'autoplayNext', 'backgroundAudio',
+          'playbackSpeed', 'aspectMode', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid',
-          'displayName',
-          'email',
-          'photoURL',
-          'prefs',
-          'pinnedTopics',
-          'blockedChannels',
-          'hiddenVideoIds',
-          'recentSearches',
-          'topicWeights',
-          'channelWeights',
-          'createdAt',
-          'updatedAt'
+          'userId', 'displayName', 'email', 'photoUrl',
+          'themeId', 'acousticPresetId',
+          'pinnedTopics', 'blockedChannels', 'favoriteRadioIds', 'recentSearches',
+          'sponsorBlock', 'autoplayNext', 'backgroundAudio',
+          'playbackSpeed', 'aspectMode', 'createdAt', 'updatedAt'
         ])
-        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
-        && data.displayName is string && data.displayName.size() <= 120
-        && data.email is string && data.email.size() <= 200
-        && data.photoURL is string && data.photoURL.size() <= 600
-        && isValidPrefs(data.prefs)
-        && isBoundedStringList(data.pinnedTopics, 8)
-        && isBoundedStringList(data.blockedChannels, 50)
-        && isBoundedStringList(data.hiddenVideoIds, 150)
-        && isBoundedStringList(data.recentSearches, 12)
-        && data.topicWeights is map && data.topicWeights.size() <= 80
-        && data.channelWeights is map && data.channelWeights.size() <= 80
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.userId == userId
+        && isOptionalString(data, 'displayName', 120)
+        && isOptionalString(data, 'email', 254)
+        && isOptionalString(data, 'photoUrl', 1024)
+        && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64
+        && data.acousticPresetId is string && data.acousticPresetId.size() >= 1 && data.acousticPresetId.size() <= 64
+        && data.pinnedTopics is list && data.pinnedTopics.size() <= 30
+        && data.blockedChannels is list && data.blockedChannels.size() <= 100
+        && data.favoriteRadioIds is list && data.favoriteRadioIds.size() <= 100
+        && data.recentSearches is list && data.recentSearches.size() <= 25
+        && data.sponsorBlock is bool
+        && data.autoplayNext is bool
+        && data.backgroundAudio is bool
+        && data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 3.0
+        && data.aspectMode in ['fit', 'fill', 'stretch'];
     }
 
     function isValidHistoryItem(data, userId, videoId) {
       return data.keys().hasAll([
-          'ownerId',
-          'videoId',
-          'title',
-          'channel',
-          'channelAvatar',
-          'views',
-          'publishedAt',
-          'duration',
-          'category',
-          'thumbnail',
-          'kind',
-          'isLive',
-          'currentTime',
-          'durationSec',
-          'createdAt',
-          'updatedAt'
+          'userId', 'videoId', 'title', 'channel', 'thumbnail',
+          'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
+          'currentSec', 'durationSec', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId',
-          'videoId',
-          'title',
-          'channel',
-          'channelAvatar',
-          'views',
-          'publishedAt',
-          'duration',
-          'category',
-          'thumbnail',
-          'kind',
-          'isLive',
-          'currentTime',
-          'durationSec',
-          'createdAt',
-          'updatedAt'
+          'userId', 'videoId', 'title', 'channel', 'channelAvatar', 'thumbnail',
+          'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
+          'currentSec', 'durationSec', 'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
-        && data.videoId is string && data.videoId == videoId && isValidVideoId(data.videoId)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
-        && data.channel is string && data.channel.size() <= 140
-        && data.channelAvatar is string && data.channelAvatar.size() <= 500
+        && data.userId == userId
+        && data.videoId == videoId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 160
+        && isOptionalString(data, 'channelAvatar', 1024)
+        && data.thumbnail is string && data.thumbnail.size() >= 1 && data.thumbnail.size() <= 1024
+        && data.duration is string && data.duration.size() <= 32
         && data.views is string && data.views.size() <= 64
         && data.publishedAt is string && data.publishedAt.size() <= 64
-        && data.duration is string && data.duration.size() <= 32
         && data.category is string && data.category.size() <= 64
-        && data.thumbnail is string && data.thumbnail.size() <= 500
-        && data.kind is string && data.kind in ['video', 'music']
-        && data.isLive is bool
-        && data.currentTime is number && data.currentTime >= 0 && data.currentTime <= 86400
-        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.kind in ['video', 'music']
+        && data.liveStream is bool
+        && data.currentSec is int && data.currentSec >= 0 && data.currentSec <= 864000
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 864000;
     }
 
     function isValidQueueItem(data, userId, videoId) {
       return data.keys().hasAll([
-          'ownerId',
-          'videoId',
-          'title',
-          'channel',
-          'channelAvatar',
-          'views',
-          'publishedAt',
-          'duration',
-          'category',
-          'thumbnail',
-          'kind',
-          'isLive',
-          'createdAt',
-          'updatedAt'
+          'userId', 'videoId', 'title', 'channel', 'thumbnail',
+          'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
+          'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId',
-          'videoId',
-          'title',
-          'channel',
-          'channelAvatar',
-          'views',
-          'publishedAt',
-          'duration',
-          'category',
-          'thumbnail',
-          'kind',
-          'isLive',
-          'createdAt',
-          'updatedAt'
+          'userId', 'videoId', 'title', 'channel', 'channelAvatar', 'thumbnail',
+          'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
+          'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
-        && data.videoId is string && data.videoId == videoId && isValidVideoId(data.videoId)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
-        && data.channel is string && data.channel.size() <= 140
-        && data.channelAvatar is string && data.channelAvatar.size() <= 500
+        && data.userId == userId
+        && data.videoId == videoId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 160
+        && isOptionalString(data, 'channelAvatar', 1024)
+        && data.thumbnail is string && data.thumbnail.size() >= 1 && data.thumbnail.size() <= 1024
+        && data.duration is string && data.duration.size() <= 32
         && data.views is string && data.views.size() <= 64
         && data.publishedAt is string && data.publishedAt.size() <= 64
-        && data.duration is string && data.duration.size() <= 32
         && data.category is string && data.category.size() <= 64
-        && data.thumbnail is string && data.thumbnail.size() <= 500
-        && data.kind is string && data.kind in ['video', 'music']
-        && data.isLive is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.kind in ['video', 'music']
+        && data.liveStream is bool;
     }
 
-    // Private User Profile, Preferences & Personal Algorithm (PII strictly isolated to owner)
+    function isValidSubscriptionItem(data, userId, channelKey) {
+      return data.keys().hasAll([
+          'userId', 'channelKey', 'name', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'channelKey', 'name', 'avatarUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.channelKey == channelKey
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isOptionalString(data, 'avatarUrl', 1024);
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && isValidTimestampOnCreate(request.resource.data);
+      allow update: if isOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Action 1: Sync profile identity details
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']) ||
-          // Action 2: Sync player preferences
-          incoming().diff(existing()).affectedKeys().hasOnly(['prefs', 'updatedAt']) ||
-          // Action 3: Sync personal algorithm, interests, searches, or full state sync
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'email',
-            'photoURL',
-            'prefs',
-            'pinnedTopics',
-            'blockedChannels',
-            'hiddenVideoIds',
-            'recentSearches',
-            'topicWeights',
-            'channelWeights',
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'email', 'photoUrl', 'themeId', 'acousticPresetId',
+          'pinnedTopics', 'blockedChannels', 'favoriteRadioIds', 'recentSearches',
+          'sponsorBlock', 'autoplayNext', 'backgroundAudio',
+          'playbackSpeed', 'aspectMode', 'updatedAt'
+        ])
+        && isValidUserProfile(request.resource.data, userId)
+        && isValidTimestampOnUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /history/{videoId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(videoId)
+          && isValidHistoryItem(request.resource.data, userId, videoId)
+          && isValidTimestampOnCreate(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(videoId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'channel', 'channelAvatar', 'thumbnail',
+            'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
+            'currentSec', 'durationSec', 'updatedAt'
+          ])
+          && isValidHistoryItem(request.resource.data, userId, videoId)
+          && isValidTimestampOnUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(videoId);
+      }
+
+      match /queue/{videoId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(videoId)
+          && isValidQueueItem(request.resource.data, userId, videoId)
+          && isValidTimestampOnCreate(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(videoId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'channel', 'channelAvatar', 'thumbnail',
+            'duration', 'views', 'publishedAt', 'category', 'kind', 'liveStream',
             'updatedAt'
           ])
-        );
-      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
-
-      // Subcollection: Watch History & Playback Resume Progress
-      match /history/{videoId} {
-        allow get: if isValidId(userId) && isValidVideoId(videoId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidVideoId(videoId)
-          && isValidHistoryItem(incoming(), userId, videoId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-        allow update: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidVideoId(videoId)
-          && isValidHistoryItem(incoming(), userId, videoId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().videoId == existing().videoId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && (
-            // Action 1: Update playback resume timestamp
-            incoming().diff(existing()).affectedKeys().hasOnly(['currentTime', 'durationSec', 'updatedAt']) ||
-            // Action 2: Refresh watched metadata & resume progress
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title',
-              'channel',
-              'channelAvatar',
-              'views',
-              'publishedAt',
-              'duration',
-              'category',
-              'thumbnail',
-              'kind',
-              'isLive',
-              'currentTime',
-              'durationSec',
-              'updatedAt'
-            ])
-          );
-        allow delete: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidVideoId(videoId)
-          && exists(/databases/$(database)/documents/users/$(userId));
+          && isValidQueueItem(request.resource.data, userId, videoId)
+          && isValidTimestampOnUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(videoId);
       }
 
-      // Subcollection: Saved Queue / Watch Later
-      match /queue/{videoId} {
-        allow get: if isValidId(userId) && isValidVideoId(videoId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId)
+      match /subscriptions/{channelKey} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId)
           && isValidId(userId)
-          && isValidVideoId(videoId)
-          && isValidQueueItem(incoming(), userId, videoId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
-        allow update: if isVerifiedOwner(userId)
+          && isValidId(channelKey)
+          && isValidSubscriptionItem(request.resource.data, userId, channelKey)
+          && isValidTimestampOnCreate(request.resource.data);
+        allow update: if isOwner(userId)
           && isValidId(userId)
-          && isValidVideoId(videoId)
-          && isValidQueueItem(incoming(), userId, videoId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().videoId == existing().videoId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId))
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title',
-            'channel',
-            'channelAvatar',
-            'views',
-            'publishedAt',
-            'duration',
-            'category',
-            'thumbnail',
-            'kind',
-            'isLive',
-            'updatedAt'
-          ]);
-        allow delete: if isVerifiedOwner(userId)
-          && isValidId(userId)
-          && isValidVideoId(videoId)
-          && exists(/databases/$(database)/documents/users/$(userId));
+          && isValidId(channelKey)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'avatarUrl', 'updatedAt'
+          ])
+          && isValidSubscriptionItem(request.resource.data, userId, channelKey)
+          && isValidTimestampOnUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(channelKey);
       }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
