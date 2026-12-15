@@ -9,6 +9,7 @@ import com.example.model.SubscribedChannel
 import com.example.model.VideoItem
 import com.example.model.WatchProgressEntry
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -109,12 +110,24 @@ data class CloudUserState(
 )
 
 class CloudSyncRepository(context: Context) {
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.getString(R.string.firestore_database_id)
-    )
+    private val db: FirebaseFirestore? = runCatching {
+        if (FirebaseApp.getApps(context).isNotEmpty()) {
+            FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    private fun isFirebaseSessionMatching(expectedUid: String): Boolean {
+        if (db == null) return false
+        return runCatching { Firebase.auth.currentUser?.uid == expectedUid }.getOrDefault(false)
+    }
+
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException("Firebase Firestore is not initialized")
 
     private fun requireUserId(expectedUid: String? = null): String {
-        val current = Firebase.auth.currentUser?.uid
+        val current = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
             ?: throw IllegalStateException("User not signed in")
         if (expectedUid != null && current != expectedUid) {
             throw IllegalStateException("Active user mismatch")
@@ -122,7 +135,7 @@ class CloudSyncRepository(context: Context) {
         return current
     }
 
-    private fun userDocRef(uid: String) = db.collection("users").document(uid)
+    private fun userDocRef(uid: String) = requireDb().collection("users").document(uid)
     private fun historyCol(uid: String) = userDocRef(uid).collection("history")
     private fun queueCol(uid: String) = userDocRef(uid).collection("queue")
     private fun subsCol(uid: String) = userDocRef(uid).collection("subscriptions")
@@ -339,6 +352,7 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun updateProfileFields(uid: String, fields: Map<String, Any?>): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val path = "users/$uid"
         return try {
             val activeUid = requireUserId(uid)
@@ -360,6 +374,7 @@ class CloudSyncRepository(context: Context) {
         currentSec: Long = 0L,
         durationSec: Long = 0L
     ): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val safeId = sanitizeDocId(video.id)
         val path = "users/$uid/history/$safeId"
         return try {
@@ -423,6 +438,7 @@ class CloudSyncRepository(context: Context) {
         currentSec: Long,
         durationSec: Long
     ): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val safeId = sanitizeDocId(videoId)
         val path = "users/$uid/history/$safeId"
         return try {
@@ -444,12 +460,13 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun clearWatchHistory(uid: String): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val path = "users/$uid/history"
         return try {
             val activeUid = requireUserId(uid)
             val snap = historyCol(activeUid).limit(100).get().await()
             if (!snap.isEmpty) {
-                val batch = db.batch()
+                val batch = requireDb().batch()
                 snap.documents.forEach { batch.delete(it.reference) }
                 batch.commit().await()
             }
@@ -463,6 +480,7 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun addQueueItem(uid: String, video: VideoItem): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val safeId = sanitizeDocId(video.id)
         val path = "users/$uid/queue/$safeId"
         return try {
@@ -515,6 +533,7 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun removeQueueItem(uid: String, videoId: String): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val safeId = sanitizeDocId(videoId)
         val path = "users/$uid/queue/$safeId"
         return try {
@@ -530,12 +549,13 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun clearQueue(uid: String): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val path = "users/$uid/queue"
         return try {
             val activeUid = requireUserId(uid)
             val snap = queueCol(activeUid).limit(100).get().await()
             if (!snap.isEmpty) {
-                val batch = db.batch()
+                val batch = requireDb().batch()
                 snap.documents.forEach { batch.delete(it.reference) }
                 batch.commit().await()
             }
@@ -549,6 +569,7 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun addSubscription(uid: String, channel: SubscribedChannel): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val key = safeChannelDocId(channel.id.ifBlank { channel.name })
         val path = "users/$uid/subscriptions/$key"
         return try {
@@ -585,6 +606,7 @@ class CloudSyncRepository(context: Context) {
     }
 
     suspend fun removeSubscription(uid: String, rawChannelKey: String): Result<Unit> {
+        if (!isFirebaseSessionMatching(uid)) return Result.success(Unit)
         val key = safeChannelDocId(rawChannelKey)
         val path = "users/$uid/subscriptions/$key"
         return try {

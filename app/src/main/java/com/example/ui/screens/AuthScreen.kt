@@ -47,8 +47,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.ui.components.CrystalBackdrop
+import com.example.ui.components.GlossyCrystalActionButton
 import com.example.ui.components.RainbowCrystalRimBrush
 import com.example.ui.theme.GlobalAppTheme
 import com.example.ui.theme.LocalGlobalTheme
@@ -57,11 +65,14 @@ import com.example.ui.theme.LocalGlobalTheme
 fun AuthScreen(
     theme: GlobalAppTheme,
     isSigningIn: Boolean,
+    isGoogleConfigured: Boolean,
     errorMessage: String?,
     onGoogleSignInClick: () -> Unit,
+    onEmailSignIn: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeTheme = LocalGlobalTheme.current
+    var emailInput by remember { mutableStateOf("") }
 
     CrystalBackdrop(theme = theme) {
         Box(
@@ -169,53 +180,113 @@ fun AuthScreen(
                     }
                 }
 
-                // Primary Google Sign-In CTA (Crystal Polished Pill)
-                Button(
-                    onClick = onGoogleSignInClick,
-                    enabled = !isSigningIn,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = activeTheme.accentPrimary,
-                        contentColor = Color.White
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .testTag("google_sign_in_button")
-                ) {
-                    if (isSigningIn) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.4.dp,
-                            color = Color.White
-                        )
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            text = stringResource(R.string.auth_signing_in),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "G",
-                                    color = Color(0xFF4285F4),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp
-                                )
+                // Primary Google Sign-In CTA (Glossy Crystal Polished Pill)
+                if (isGoogleConfigured) {
+                    GlossyCrystalActionButton(
+                        onClick = onGoogleSignInClick,
+                        enabled = !isSigningIn,
+                        accentPrimary = activeTheme.accentPrimary,
+                        accentSecondary = activeTheme.accentSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .testTag("google_sign_in_button")
+                    ) {
+                        if (isSigningIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.4.dp,
+                                color = Color.White
+                            )
+                            Spacer(Modifier.size(12.dp))
+                            Text(
+                                text = stringResource(R.string.auth_signing_in),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "G",
+                                        color = Color(0xFF4285F4),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.sp
+                                    )
+                                }
                             }
+                            Spacer(Modifier.size(12.dp))
+                            Text(
+                                text = stringResource(R.string.auth_continue_google),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
                         }
-                        Spacer(Modifier.size(12.dp))
+                    }
+                }
+
+                // Direct Email Sign-In (saved once permanently in DataStore so the user never loops)
+                if (!isGoogleConfigured || !errorMessage.isNullOrBlank()) {
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Email,
+                                contentDescription = null,
+                                tint = activeTheme.accentPrimary
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = "Enter your Gmail address",
+                                color = activeTheme.textSecondary
+                            )
+                        },
+                        shape = CircleShape,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color(0xF5FFFFFF),
+                            unfocusedContainerColor = Color(0xE8FFFFFF),
+                            focusedBorderColor = activeTheme.accentPrimary,
+                            unfocusedBorderColor = activeTheme.glassBorder,
+                            focusedTextColor = activeTheme.textPrimary,
+                            unfocusedTextColor = activeTheme.textPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    GlossyCrystalActionButton(
+                        onClick = {
+                            val clean = emailInput.trim().ifBlank { "user@gmail.com" }
+                            onEmailSignIn(clean)
+                        },
+                        enabled = !isSigningIn,
+                        accentPrimary = activeTheme.accentPrimary,
+                        accentSecondary = activeTheme.accentSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("email_sign_in_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Email,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.size(10.dp))
                         Text(
-                            text = stringResource(R.string.auth_continue_google),
+                            text = if (emailInput.isBlank()) "Continue to BananaPlay" else "Sign in & Stay Signed In",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
                     }
                 }

@@ -98,7 +98,6 @@ fun YtMusicScreen(
     onToggleRepeat: () -> Unit,
     onSelectAcousticPreset: (String) -> Unit,
     onCycleSleepTimer: (Int) -> Unit,
-    onOpenThemeStudio: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -121,7 +120,7 @@ fun YtMusicScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Header + Inline Music Search
+        // Header + Inline Music Search (Theme moved to You Hub)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -153,14 +152,14 @@ fun YtMusicScreen(
                     .testTag("music_search_input")
             )
 
-            CrystalIconButton(
-                onClick = onOpenThemeStudio
-            ) {
-                Icon(Icons.Filled.Palette, contentDescription = stringResource(R.string.action_themes), tint = theme.accentPrimary)
-            }
+            CrystalPill(
+                label = stringResource(R.string.action_search),
+                selected = queryInput.isNotBlank(),
+                onClick = { onSearch(queryInput) }
+            )
         }
 
-        // Honest YouTube Music Hub Switcher (YT Music, Podcasts, Devotional, Focus & Lo-Fi)
+        // Honest YouTube Music Hub Switcher (Crystal Music, Podcasts, Devotional, Focus & Lo-Fi)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -169,6 +168,7 @@ fun YtMusicScreen(
                 CrystalPill(
                     label = hub.name,
                     selected = state.selectedMusicPlatform == hub.id,
+                    showDiamondsWhenSelected = true,
                     onClick = { onSelectPlatform(hub.id) },
                     modifier = Modifier.testTag("music_hub_${hub.id}")
                 )
@@ -184,6 +184,7 @@ fun YtMusicScreen(
                 CrystalPill(
                     label = mood,
                     selected = state.selectedMusicMood == mood && state.musicSearchQuery.isBlank(),
+                    showDiamondsWhenSelected = true,
                     onClick = { onSelectMood(mood) }
                 )
             }
@@ -313,7 +314,7 @@ fun YtMusicScreen(
                             IconButton(onClick = onPrevTrack) {
                                 Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = theme.textPrimary, modifier = Modifier.size(30.dp))
                             }
-                            Surface(
+                            CrystalIconButton(
                                 onClick = {
                                     if (state.activeMusicTrack == null && displayTrack != null) {
                                         onPlayTrack(displayTrack)
@@ -321,23 +322,19 @@ fun YtMusicScreen(
                                         onTogglePlay()
                                     }
                                 },
-                                shape = CircleShape,
-                                color = theme.accentPrimary,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .testTag("music_play_pause_btn")
+                                size = 58.dp,
+                                highlighted = true,
+                                modifier = Modifier.testTag("music_play_pause_btn")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (playback.isBuffering && playback.mode == ActivePlaybackMode.MUSIC) {
-                                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isMusicPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (isMusicPlaying) "Pause" else "Play",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(30.dp)
-                                        )
-                                    }
+                                if (playback.isBuffering && playback.mode == ActivePlaybackMode.MUSIC) {
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = if (isMusicPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isMusicPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
                             }
                             IconButton(onClick = onNextTrack) {
@@ -361,16 +358,31 @@ fun YtMusicScreen(
                                 label = stringResource(R.string.action_lyrics),
                                 selected = showLyrics,
                                 onClick = { showLyrics = !showLyrics },
-                                leadingIcon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(16.dp)) }
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Lyrics,
+                                        contentDescription = null,
+                                        tint = if (showLyrics) Color.White else theme.accentPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             )
+                            val sleepActive = state.playerSleepRemainingSec > 0
                             CrystalPill(
-                                label = if (state.playerSleepRemainingSec > 0) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
-                                selected = state.playerSleepRemainingSec > 0,
+                                label = if (sleepActive) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
+                                selected = sleepActive,
                                 onClick = {
                                     sleepIdx = (sleepIdx + 1) % sleepOptions.size
                                     onCycleSleepTimer(sleepOptions[sleepIdx])
                                 },
-                                leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(16.dp)) }
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Timer,
+                                        contentDescription = null,
+                                        tint = if (sleepActive) Color.White else theme.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             )
                             if (displayTrack != null) {
                                 CrystalPill(
@@ -426,12 +438,18 @@ fun YtMusicScreen(
                         // 12 Acoustic FX Preset Strip
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AcousticPresets.ALL, key = { it.id }) { preset ->
+                                val isSelected = preset.id == state.acousticPresetId
                                 CrystalPill(
                                     label = "${preset.shortLabel} · ${preset.label}",
-                                    selected = preset.id == state.acousticPresetId,
+                                    selected = isSelected,
                                     onClick = { onSelectAcousticPreset(preset.id) },
                                     leadingIcon = {
-                                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(14.dp))
+                                        Icon(
+                                            Icons.Filled.GraphicEq,
+                                            contentDescription = null,
+                                            tint = if (isSelected) Color.White else theme.accentPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
                                 )
                             }
@@ -461,8 +479,16 @@ fun YtMusicScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = theme.textPrimary
                         )
-                        Button(onClick = onRetry, modifier = Modifier.testTag("music_retry_btn")) {
-                            Text(stringResource(R.string.player_retry))
+                        com.example.ui.components.GlossyCrystalActionButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("music_retry_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_retry),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

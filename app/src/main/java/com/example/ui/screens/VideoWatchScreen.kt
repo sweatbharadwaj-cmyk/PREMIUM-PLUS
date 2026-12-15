@@ -118,6 +118,8 @@ import com.example.ui.components.CrystalPill
 import com.example.ui.components.RainbowCrystalRimBrush
 import com.example.ui.components.RedRoundSubscribeButton
 import com.example.ui.components.VideoFeedCard
+import com.example.ui.components.glossyCrystalPolishOverlay
+import com.example.ui.components.glossyJewelBaseBrush
 import com.example.ui.theme.LocalGlobalTheme
 import com.example.viewmodel.BananaPlayUiState
 import kotlinx.coroutines.delay
@@ -1213,7 +1215,12 @@ fun VideoWatchScreen(
                                             showQualityMenu = !showQualityMenu
                                         },
                                         leadingIcon = {
-                                            Icon(Icons.Filled.HighQuality, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(16.dp))
+                                            Icon(
+                                                Icons.Filled.HighQuality,
+                                                contentDescription = null,
+                                                tint = if (showQualityMenu) Color.White else theme.accentPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
                                         }
                                     )
                                 }
@@ -1227,7 +1234,7 @@ fun VideoWatchScreen(
                                         Icon(
                                             imageVector = if (inQueue) Icons.Filled.Check else Icons.AutoMirrored.Filled.PlaylistAdd,
                                             contentDescription = null,
-                                            tint = if (inQueue) theme.accentPrimary else theme.textPrimary,
+                                            tint = if (inQueue) Color.White else theme.textPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -1244,28 +1251,40 @@ fun VideoWatchScreen(
                                 )
                             }
                             item {
+                                val speedChanged = playback.playbackSpeed != 1.0f
                                 CrystalPill(
                                     label = "${playback.playbackSpeed}x",
-                                    selected = playback.playbackSpeed != 1.0f,
+                                    selected = speedChanged,
                                     onClick = {
                                         val nextIdx = (SPEED_CYCLE.indexOfFirst { it == playback.playbackSpeed } + 1) % SPEED_CYCLE.size
                                         onChangeSpeed(SPEED_CYCLE[nextIdx])
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Filled.Speed, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            Icons.Filled.Speed,
+                                            contentDescription = null,
+                                            tint = if (speedChanged) Color.White else theme.textPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 )
                             }
                             item {
+                                val aspectChanged = state.mediaPrefs.aspectMode != "fit"
                                 CrystalPill(
                                     label = aspectLabel,
-                                    selected = state.mediaPrefs.aspectMode != "fit",
+                                    selected = aspectChanged,
                                     onClick = {
                                         val nextIdx = (ASPECT_CYCLE.indexOf(state.mediaPrefs.aspectMode) + 1) % ASPECT_CYCLE.size
                                         onChangeAspect(ASPECT_CYCLE[nextIdx])
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Filled.AspectRatio, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            Icons.Filled.AspectRatio,
+                                            contentDescription = null,
+                                            tint = if (aspectChanged) Color.White else theme.textPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 )
                             }
@@ -1326,21 +1345,25 @@ private fun MxHudCrystalPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val theme = LocalGlobalTheme.current
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = Color.Transparent,
-        border = if (highlighted) {
-            BorderStroke(1.2.dp, RainbowCrystalRimBrush)
-        } else {
-            BorderStroke(0.9.dp, Color(0x66FFFFFF))
-        },
+        border = BorderStroke(1.3.dp, if (highlighted) Color(0xF5FFFFFF) else Color(0xAAFFFFFF)),
         modifier = modifier
     ) {
         Box(
             modifier = Modifier
-                .background(if (highlighted) Brush.verticalGradient(listOf(Color(0xCCE11D48), Color(0xCCBE123C))) else CrystalDarkHudSheenBrush)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .background(
+                    if (highlighted) {
+                        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
+                    } else {
+                        CrystalDarkHudSheenBrush
+                    }
+                )
+                .glossyCrystalPolishOverlay(isSelected = true, isCircle = false)
+                .padding(horizontal = 11.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

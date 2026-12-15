@@ -29,6 +29,8 @@ import com.example.player.PlaybackSnapshot
 import com.example.player.UnifiedMediaController
 import com.example.ui.theme.GlobalAppTheme
 import com.example.ui.theme.GlobalThemeCatalog
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -240,13 +242,18 @@ class MainViewModel(
         viewModelScope.launch {
             val saved = prefsStore.stateFlow.first()
             applyPersistedState(saved)
-            cloudRepo.ensureUserProfile(
-                user = authUser,
-                fallbackPrefs = saved.mediaPrefs,
-                themeId = saved.themeId,
-                acousticPresetId = saved.acousticPresetId
-            )
-            startCloudObservation()
+            val isFirebaseMatch = runCatching {
+                Firebase.auth.currentUser?.uid == uid
+            }.getOrDefault(false)
+            if (isFirebaseMatch) {
+                cloudRepo.ensureUserProfile(
+                    user = authUser,
+                    fallbackPrefs = saved.mediaPrefs,
+                    themeId = saved.themeId,
+                    acousticPresetId = saved.acousticPresetId
+                )
+                startCloudObservation()
+            }
             loadHomeCategory("For You")
         }
 

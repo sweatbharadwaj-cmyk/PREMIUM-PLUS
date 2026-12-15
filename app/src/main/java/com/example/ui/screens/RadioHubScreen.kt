@@ -87,7 +87,6 @@ fun RadioHubScreen(
     onToggleFavorite: (String) -> Unit,
     onSelectAcousticPreset: (String) -> Unit,
     onCycleSleepTimer: (Int) -> Unit,
-    onOpenThemeStudio: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -106,7 +105,7 @@ fun RadioHubScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Radio Search Bar + Theme Studio
+        // Radio Search Bar + Glossy Search Pill (Theme moved to You Hub)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -138,11 +137,11 @@ fun RadioHubScreen(
                     .testTag("radio_search_input")
             )
 
-            CrystalIconButton(
-                onClick = onOpenThemeStudio
-            ) {
-                Icon(Icons.Filled.Palette, contentDescription = stringResource(R.string.action_themes), tint = theme.accentPrimary)
-            }
+            CrystalPill(
+                label = stringResource(R.string.action_search),
+                selected = queryInput.isNotBlank(),
+                onClick = { onSearch(queryInput) }
+            )
         }
 
         // Radio Category Pill Strip
@@ -154,6 +153,7 @@ fun RadioHubScreen(
                 CrystalPill(
                     label = cat,
                     selected = state.selectedRadioCategory == cat && state.radioSearchQuery.isBlank(),
+                    showDiamondsWhenSelected = true,
                     onClick = { onSelectCategory(cat) }
                 )
             }
@@ -262,7 +262,7 @@ fun RadioHubScreen(
                             IconButton(onClick = onPrevStation) {
                                 Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous station", tint = theme.textPrimary, modifier = Modifier.size(30.dp))
                             }
-                            Surface(
+                            CrystalIconButton(
                                 onClick = {
                                     if (state.activeRadioStation == null && displayStation != null) {
                                         onPlayStation(displayStation)
@@ -270,48 +270,58 @@ fun RadioHubScreen(
                                         onTogglePlay()
                                     }
                                 },
-                                shape = CircleShape,
-                                color = theme.accentPrimary,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .testTag("radio_play_pause_btn")
+                                size = 58.dp,
+                                highlighted = true,
+                                modifier = Modifier.testTag("radio_play_pause_btn")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (playback.isBuffering && playback.mode == ActivePlaybackMode.RADIO) {
-                                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isRadioPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (isRadioPlaying) "Pause radio" else "Play radio",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(30.dp)
-                                        )
-                                    }
+                                if (playback.isBuffering && playback.mode == ActivePlaybackMode.RADIO) {
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = if (isRadioPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isRadioPlaying) "Pause radio" else "Play radio",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
                             }
                             IconButton(onClick = onNextStation) {
                                 Icon(Icons.Filled.SkipNext, contentDescription = "Next station", tint = theme.textPrimary, modifier = Modifier.size(30.dp))
                             }
+                            val sleepActive = state.playerSleepRemainingSec > 0
                             CrystalPill(
-                                label = if (state.playerSleepRemainingSec > 0) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
-                                selected = state.playerSleepRemainingSec > 0,
+                                label = if (sleepActive) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
+                                selected = sleepActive,
                                 onClick = {
                                     sleepIdx = (sleepIdx + 1) % sleepOptions.size
                                     onCycleSleepTimer(sleepOptions[sleepIdx])
                                 },
-                                leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(16.dp)) }
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Timer,
+                                        contentDescription = null,
+                                        tint = if (sleepActive) Color.White else theme.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             )
                         }
 
                         // Acoustic FX Strip
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AcousticPresets.ALL, key = { it.id }) { preset ->
+                                val isSelected = preset.id == state.acousticPresetId
                                 CrystalPill(
                                     label = "${preset.shortLabel} · ${preset.label}",
-                                    selected = preset.id == state.acousticPresetId,
+                                    selected = isSelected,
                                     onClick = { onSelectAcousticPreset(preset.id) },
                                     leadingIcon = {
-                                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(14.dp))
+                                        Icon(
+                                            Icons.Filled.GraphicEq,
+                                            contentDescription = null,
+                                            tint = if (isSelected) Color.White else theme.accentPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
                                 )
                             }
@@ -337,8 +347,16 @@ fun RadioHubScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(stringResource(R.string.empty_radio_title), color = theme.textSecondary)
-                        Button(onClick = onRetry, modifier = Modifier.testTag("radio_retry_btn")) {
-                            Text(stringResource(R.string.player_retry))
+                        com.example.ui.components.GlossyCrystalActionButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("radio_retry_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_retry),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

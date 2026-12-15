@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,11 +43,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -101,6 +104,98 @@ val CrystalDarkHudSheenBrush = Brush.verticalGradient(
     )
 )
 
+/**
+ * Rich jewel-polish vertical gradient inspired by high-gloss 3D crystal pills.
+ */
+fun glossyJewelBaseBrush(accentPrimary: Color, accentSecondary: Color): Brush {
+    val topGlow = lerp(accentPrimary, Color.White, 0.14f)
+    val midJewel = lerp(accentPrimary, Color(0xFF2B061E), 0.28f)
+    val deepBase = lerp(accentSecondary, Color(0xFF1B0314), 0.56f)
+    val bottomBounce = lerp(accentPrimary, Color(0xFF3A0828), 0.36f)
+    return Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.00f to topGlow,
+            0.46f to midJewel,
+            0.55f to deepBase,
+            1.00f to bottomBounce
+        )
+    )
+}
+
+/**
+ * Frosted satin-jewel glass gradient for unselected glossy pills and 360-degree circles.
+ */
+fun glossyFrostedPillBrush(accentPrimary: Color, accentSecondary: Color): Brush {
+    val top = Color(0xFCFFFFFF)
+    val mid = lerp(Color(0xFFF6F2F8), accentPrimary, 0.14f)
+    val lower = lerp(Color(0xFFEDE6F2), accentSecondary, 0.18f)
+    return Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.00f to top,
+            0.48f to mid,
+            0.55f to lower,
+            1.00f to lerp(Color(0xFFF8F4FA), accentPrimary, 0.12f)
+        )
+    )
+}
+
+/**
+ * Draws the signature curved glossy upper glass highlight dome + crisp bottom specular reflection
+ * matching the polished crystal pill aesthetic.
+ */
+fun Modifier.glossyCrystalPolishOverlay(
+    isSelected: Boolean,
+    isCircle: Boolean = false
+): Modifier = this.drawWithContent {
+    val insetX = if (isCircle) size.width * 0.10f else 3.5.dp.toPx()
+    val insetTop = if (isCircle) size.height * 0.06f else 2.2.dp.toPx()
+    val domeWidth = (size.width - insetX * 2f).coerceAtLeast(1f)
+    val domeHeight = (size.height * (if (isCircle) 0.46f else 0.50f)).coerceAtLeast(1f)
+    val corner = if (isCircle) domeWidth / 2f else domeHeight / 2f
+
+    // Curved top specular glass reflection dome
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = if (isSelected) {
+                listOf(
+                    Color.White.copy(alpha = 0.66f),
+                    Color.White.copy(alpha = 0.28f),
+                    Color.White.copy(alpha = 0.04f)
+                )
+            } else {
+                listOf(
+                    Color.White.copy(alpha = 0.92f),
+                    Color.White.copy(alpha = 0.44f),
+                    Color.White.copy(alpha = 0.04f)
+                )
+            },
+            startY = insetTop,
+            endY = insetTop + domeHeight
+        ),
+        topLeft = Offset(insetX, insetTop),
+        size = Size(domeWidth, domeHeight),
+        cornerRadius = CornerRadius(corner, corner)
+    )
+
+    // Bottom horizontal specular rim reflection
+    val bottomGleamHeight = 2.6.dp.toPx()
+    drawRoundRect(
+        brush = Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = if (isSelected) 0.52f else 0.72f),
+                Color.Transparent
+            )
+        ),
+        topLeft = Offset(insetX * 1.4f, size.height - bottomGleamHeight - 1.5.dp.toPx()),
+        size = Size((size.width - insetX * 2.8f).coerceAtLeast(1f), bottomGleamHeight),
+        cornerRadius = CornerRadius(bottomGleamHeight, bottomGleamHeight)
+    )
+
+    // Draw button label & icon crisp on top of the specular polish
+    drawContent()
+}
+
 @Composable
 fun CrystalBackdrop(
     theme: GlobalAppTheme = LocalGlobalTheme.current,
@@ -129,76 +224,164 @@ fun CrystalPill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    showDiamondsWhenSelected: Boolean = false,
     leadingIcon: @Composable (() -> Unit)? = null
 ) {
     val theme = LocalGlobalTheme.current
     val textColor by animateColorAsState(
-        targetValue = if (selected) theme.accentPrimary else theme.textPrimary,
+        targetValue = if (selected) Color.White else theme.textPrimary,
         label = "pill_text"
     )
+    val bgBrush = if (selected) {
+        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
+    } else {
+        glossyFrostedPillBrush(theme.accentPrimary, theme.accentSecondary)
+    }
+    val borderBrush = if (selected) {
+        Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xE8FFFFFF), Color(0xFFFFFFFF)))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFFFFFFFF),
+                theme.accentPrimary.copy(alpha = 0.34f),
+                Color(0xF5FFFFFF)
+            )
+        )
+    }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 40.dp),
+        enabled = enabled,
+        modifier = modifier.heightIn(min = 42.dp),
         shape = CircleShape,
         color = Color.Transparent,
-        shadowElevation = if (selected) 5.dp else 2.dp,
-        border = if (selected) {
-            BorderStroke(1.5.dp, RainbowCrystalRimBrush)
-        } else {
-            BorderStroke(1.dp, Color(0xD9FFFFFF))
-        }
+        shadowElevation = if (selected) 7.dp else 4.dp,
+        border = BorderStroke(1.5.dp, borderBrush)
     ) {
         Box(
             modifier = Modifier
-                .background(if (selected) CrystalGlassActiveSheenBrush else CrystalGlassSheenBrush)
-                .padding(horizontal = 15.dp, vertical = 9.dp),
+                .background(bgBrush)
+                .glossyCrystalPolishOverlay(isSelected = selected, isCircle = false)
+                .padding(horizontal = 16.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                leadingIcon?.invoke()
+                if (leadingIcon != null) {
+                    leadingIcon.invoke()
+                } else if (selected && showDiamondsWhenSelected) {
+                    Text(
+                        text = "◆",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = textColor,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (selected && showDiamondsWhenSelected && leadingIcon == null) {
+                    Text(
+                        text = "◆",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
             }
         }
     }
 }
 
+/**
+ * Full-width or primary glossy polished pill CTA button matching the same crystal polish.
+ */
+@Composable
+fun GlossyCrystalActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accentPrimary: Color = LocalGlobalTheme.current.accentPrimary,
+    accentSecondary: Color = LocalGlobalTheme.current.accentSecondary,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.heightIn(min = 48.dp),
+        shape = CircleShape,
+        color = Color.Transparent,
+        shadowElevation = 7.dp,
+        border = BorderStroke(1.6.dp, Color(0xF5FFFFFF))
+    ) {
+        Box(
+            modifier = Modifier
+                .background(glossyJewelBaseBrush(accentPrimary, accentSecondary))
+                .glossyCrystalPolishOverlay(isSelected = true, isCircle = false)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * 360-degree perfectly round glossy crystal button (1:1 circle) with curved glass specular polish.
+ */
 @Composable
 fun CrystalIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     highlighted: Boolean = false,
-    content: @Composable () -> Unit
+    content: @Composable BoxScope.() -> Unit
 ) {
+    val theme = LocalGlobalTheme.current
+    val bgBrush = if (highlighted) {
+        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
+    } else {
+        glossyFrostedPillBrush(theme.accentPrimary, theme.accentSecondary)
+    }
+    val borderBrush = if (highlighted) {
+        Brush.verticalGradient(listOf(Color.White, Color(0xEBFFFFFF), Color.White))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White,
+                theme.accentPrimary.copy(alpha = 0.32f),
+                Color.White
+            )
+        )
+    }
+
     Surface(
         onClick = onClick,
         modifier = modifier.size(size),
         shape = CircleShape,
         color = Color.Transparent,
-        shadowElevation = if (highlighted) 5.dp else 3.dp,
-        border = if (highlighted) {
-            BorderStroke(1.5.dp, RainbowCrystalRimBrush)
-        } else {
-            BorderStroke(1.1.dp, Color(0xE6FFFFFF))
-        }
+        shadowElevation = if (highlighted) 7.dp else 4.dp,
+        border = BorderStroke(1.5.dp, borderBrush)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (highlighted) CrystalGlassActiveSheenBrush else CrystalGlassSheenBrush),
-            contentAlignment = Alignment.Center
-        ) {
-            content()
-        }
+                .background(bgBrush)
+                .glossyCrystalPolishOverlay(isSelected = highlighted, isCircle = true),
+            contentAlignment = Alignment.Center,
+            content = content
+        )
     }
 }
 
@@ -208,35 +391,25 @@ fun RedRoundSubscribeButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFFFF3B5C),
-            Color(0xFFE11D48),
-            Color(0xFFBE123C)
-        )
-    )
-    val subscribedBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFFFFF1F2),
-            Color(0xFFFFE4E6)
-        )
-    )
+    val activeBrush = glossyJewelBaseBrush(Color(0xFFFF2449), Color(0xFF9F1239))
+    val subscribedBrush = glossyFrostedPillBrush(Color(0xFFE11D48), Color(0xFFFB7185))
 
     Surface(
         onClick = onClick,
         modifier = modifier.heightIn(min = 44.dp),
         shape = CircleShape,
         color = Color.Transparent,
-        shadowElevation = if (isSubscribed) 2.dp else 6.dp,
+        shadowElevation = if (isSubscribed) 4.dp else 7.dp,
         border = if (isSubscribed) {
             BorderStroke(1.5.dp, Color(0xFFE11D48))
         } else {
-            BorderStroke(1.2.dp, Color(0x99FFFFFF))
+            BorderStroke(1.5.dp, Color(0xF5FFFFFF))
         }
     ) {
         Box(
             modifier = Modifier
                 .background(if (isSubscribed) subscribedBrush else activeBrush)
+                .glossyCrystalPolishOverlay(isSelected = !isSubscribed, isCircle = false)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -277,9 +450,9 @@ fun BrandLogoHeader(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .clip(CircleShape)
                 .background(Color(0xFFF8FAFC))
-                .border(1.5.dp, RainbowCrystalRimBrush, RoundedCornerShape(13.dp)),
+                .border(1.5.dp, RainbowCrystalRimBrush, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -288,7 +461,7 @@ fun BrandLogoHeader(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(CircleShape)
             )
         }
         Column {
@@ -502,7 +675,7 @@ fun VideoFeedCard(
                     Icon(
                         imageVector = if (inQueue) Icons.Filled.Check else Icons.AutoMirrored.Filled.PlaylistAdd,
                         contentDescription = if (inQueue) "Remove from queue" else "Add to watch later",
-                        tint = if (inQueue) theme.accentPrimary else theme.textSecondary,
+                        tint = if (inQueue) Color.White else theme.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.auth.AuthUserInfo
 import com.example.model.MediaPrefs
 import com.example.model.SubscribedChannel
 import com.example.model.VideoItem
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.Json
 private val Context.bananaPlayDataStore by preferencesDataStore(name = "bananaplay_prefs")
 
 data class PersistedAppState(
+    val savedAuthUser: AuthUserInfo? = null,
     val themeId: String = GlobalThemeCatalog.defaultTheme().id,
     val mediaPrefs: MediaPrefs = MediaPrefs(),
     val watchHistory: List<VideoItem> = emptyList(),
@@ -34,6 +36,7 @@ class LocalPrefsStore(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private object Keys {
+        val SAVED_AUTH_USER = stringPreferencesKey("saved_auth_user")
         val THEME_ID = stringPreferencesKey("theme_id")
         val MEDIA_PREFS = stringPreferencesKey("media_prefs")
         val WATCH_HISTORY = stringPreferencesKey("watch_history")
@@ -47,8 +50,15 @@ class LocalPrefsStore(private val context: Context) {
         val ACOUSTIC_PRESET = stringPreferencesKey("acoustic_preset")
     }
 
+    val savedAuthUserFlow: Flow<AuthUserInfo?> = context.bananaPlayDataStore.data.map { prefs ->
+        val raw = prefs[Keys.SAVED_AUTH_USER]
+        if (raw.isNullOrBlank()) null else runCatching { json.decodeFromString<AuthUserInfo>(raw) }.getOrNull()
+    }
+
     val stateFlow: Flow<PersistedAppState> = context.bananaPlayDataStore.data.map { prefs ->
+        val rawAuth = prefs[Keys.SAVED_AUTH_USER]
         PersistedAppState(
+            savedAuthUser = if (rawAuth.isNullOrBlank()) null else runCatching { json.decodeFromString<AuthUserInfo>(rawAuth) }.getOrNull(),
             themeId = prefs[Keys.THEME_ID] ?: GlobalThemeCatalog.defaultTheme().id,
             mediaPrefs = decodeOrDefault(prefs[Keys.MEDIA_PREFS], MediaPrefs()),
             watchHistory = decodeOrDefault(prefs[Keys.WATCH_HISTORY], emptyList()),
@@ -61,6 +71,16 @@ class LocalPrefsStore(private val context: Context) {
             favoriteRadioIds = decodeOrDefault(prefs[Keys.FAV_RADIO_IDS], emptyList()),
             acousticPresetId = prefs[Keys.ACOUSTIC_PRESET] ?: "8D Audio"
         )
+    }
+
+    suspend fun saveAuthUser(user: AuthUserInfo?) {
+        context.bananaPlayDataStore.edit { prefs ->
+            if (user == null) {
+                prefs.remove(Keys.SAVED_AUTH_USER)
+            } else {
+                prefs[Keys.SAVED_AUTH_USER] = json.encodeToString(user)
+            }
+        }
     }
 
     suspend fun saveThemeId(id: String) {

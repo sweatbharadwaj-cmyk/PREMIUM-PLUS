@@ -31,12 +31,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
@@ -295,13 +298,25 @@ fun SearchOverlayDialog(
                     }
                 }
 
-                Button(
+                GlossyCrystalActionButton(
                     onClick = { if (query.isNotBlank()) onSearch(query) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("search_submit_btn")
                 ) {
-                    Text(stringResource(R.string.action_search))
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.action_search),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 if (recentSearches.isNotEmpty()) {
@@ -457,6 +472,7 @@ fun YouSettingsSheet(
     onUpdatePrefs: ((MediaPrefs) -> MediaPrefs) -> Unit,
     onTogglePinnedTopic: (String) -> Unit,
     onUnblockChannel: (String) -> Unit,
+    onSelectTheme: (GlobalAppTheme) -> Unit,
     onOpenThemeStudio: () -> Unit,
     onSwitchGoogleAccount: () -> Unit,
     onSignOut: () -> Unit,
@@ -465,8 +481,13 @@ fun YouSettingsSheet(
 ) {
     val theme = LocalGlobalTheme.current
     val context = LocalContext.current
-    val tabs = remember { listOf("Prefs", "Queue", "History", "Algorithm", "Private DNS") }
-    var selectedTab by remember { mutableStateOf("Prefs") }
+    val tabs = remember { listOf("Themes", "Prefs", "Queue", "History", "Algorithm", "Private DNS") }
+    var selectedTab by remember { mutableStateOf("Themes") }
+    var selectedThemeFamily by remember { mutableStateOf("All") }
+    val filteredThemes = remember(selectedThemeFamily) {
+        if (selectedThemeFamily == "All") GlobalThemeCatalog.THEMES
+        else GlobalThemeCatalog.THEMES.filter { it.family == selectedThemeFamily }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -489,7 +510,7 @@ fun YouSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("You · Google Account Hub", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
+                        Text("You · Account & Themes", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
                         Text(
                             text = "${state.savedQueue.size} Queue · ${state.watchHistory.size} History · ${state.subscriptions.size} Subs",
                             style = MaterialTheme.typography.bodySmall,
@@ -501,13 +522,13 @@ fun YouSettingsSheet(
                     }
                 }
 
-                // Signed-In Gmail Account Banner
+                // Signed-In Gmail Account Banner with Email Icon Badge
                 state.authUser?.let { user ->
                     Spacer(Modifier.height(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = theme.glassActiveBg,
-                        border = BorderStroke(1.dp, theme.glassActiveBorder)
+                        border = BorderStroke(1.2.dp, theme.glassActiveBorder)
                     ) {
                         Column(
                             modifier = Modifier
@@ -519,26 +540,46 @@ fun YouSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(theme.accentPrimary.copy(alpha = 0.25f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!user.photoUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = user.photoUrl,
-                                            contentDescription = user.displayName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = user.displayName.take(1).uppercase(),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = theme.accentPrimary
+                                Box(modifier = Modifier.size(48.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.accentPrimary.copy(alpha = 0.22f))
+                                            .border(1.4.dp, Color.White, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!user.photoUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = user.photoUrl,
+                                                contentDescription = user.displayName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = (user.email.ifBlank { user.displayName }).take(1).uppercase(),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = theme.accentPrimary
+                                            )
+                                        }
+                                    }
+                                    // Signed-in Email badge on avatar
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEA4335))
+                                            .border(1.2.dp, Color.White, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Email,
+                                            contentDescription = "Signed in email",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
                                         )
                                     }
                                 }
@@ -551,20 +592,31 @@ fun YouSettingsSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = user.email.ifBlank { "Google Account Synced" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = theme.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Email,
+                                            contentDescription = null,
+                                            tint = Color(0xFFEA4335),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = user.email.ifBlank { "Google Account Signed In" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Surface(
                                     shape = CircleShape,
                                     color = if (state.isCloudSynced) Color(0x2E10B981) else theme.glassBg
                                 ) {
                                     Text(
-                                        text = if (state.isCloudSynced) "Synced" else "Cloud",
+                                        text = if (state.isCloudSynced) "Synced" else "Signed In",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (state.isCloudSynced) Color(0xFF10B981) else theme.accentPrimary,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -605,6 +657,7 @@ fun YouSettingsSheet(
                         CrystalPill(
                             label = t,
                             selected = selectedTab == t,
+                            showDiamondsWhenSelected = true,
                             onClick = { selectedTab = t }
                         )
                     }
@@ -618,13 +671,134 @@ fun YouSettingsSheet(
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     when (selectedTab) {
+                        "Themes" -> {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Theme Studio",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        Text(
+                                            text = "Active: ${state.activeTheme.name} · ${GlobalThemeCatalog.THEMES.size} Crystal Themes",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textSecondary
+                                        )
+                                    }
+                                    CrystalPill(
+                                        label = "Full Grid",
+                                        selected = false,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenThemeStudio()
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Palette,
+                                                contentDescription = null,
+                                                tint = theme.accentPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            item {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(GlobalThemeCatalog.FAMILIES, key = { it }) { fam ->
+                                        CrystalPill(
+                                            label = fam,
+                                            selected = selectedThemeFamily == fam,
+                                            onClick = { selectedThemeFamily = fam }
+                                        )
+                                    }
+                                }
+                            }
+                            items(filteredThemes.chunked(2), key = { row -> row.joinToString("_") { it.id } }) { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pair.forEach { candidate ->
+                                        val isSelected = candidate.id == state.activeTheme.id
+                                        Surface(
+                                            onClick = { onSelectTheme(candidate) },
+                                            shape = RoundedCornerShape(18.dp),
+                                            border = BorderStroke(
+                                                width = if (isSelected) 2.dp else 1.dp,
+                                                color = if (isSelected) theme.accentPrimary else theme.glassBorder
+                                            ),
+                                            color = Color.Transparent,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("you_theme_item_${candidate.id}")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(candidate.pageBgStart, candidate.pageBgMid, candidate.pageBgEnd)
+                                                        )
+                                                    )
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    listOf(candidate.accentPrimary, candidate.accentSecondary)
+                                                                )
+                                                            )
+                                                    )
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            Icons.Filled.Check,
+                                                            contentDescription = "Active theme",
+                                                            tint = candidate.accentPrimary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = candidate.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = candidate.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = candidate.family,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = candidate.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+
                         "Prefs" -> {
                             item {
                                 Surface(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenThemeStudio()
-                                    },
+                                    onClick = { selectedTab = "Themes" },
                                     shape = RoundedCornerShape(16.dp),
                                     color = theme.glassActiveBg,
                                     border = BorderStroke(1.dp, theme.glassActiveBorder)
@@ -638,7 +812,11 @@ fun YouSettingsSheet(
                                             Text("Active Crystal Theme", style = MaterialTheme.typography.labelSmall, color = theme.accentPrimary)
                                             Text(state.activeTheme.name, style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
                                         }
-                                        Text("Change", style = MaterialTheme.typography.labelLarge, color = theme.accentPrimary)
+                                        CrystalPill(
+                                            label = "Change",
+                                            selected = true,
+                                            onClick = { selectedTab = "Themes" }
+                                        )
                                     }
                                 }
                             }
@@ -765,7 +943,7 @@ fun YouSettingsSheet(
                                 )
                             }
                             item {
-                                Button(
+                                GlossyCrystalActionButton(
                                     onClick = {
                                         runCatching {
                                             context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
@@ -773,9 +951,14 @@ fun YouSettingsSheet(
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(8.dp))
-                                    Text("Open Android Network Settings")
+                                    Text(
+                                        text = "Open Android Network Settings",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                             items(MediaCatalog.PRIVATE_DNS_PRESETS, key = { it.id }) { dns ->

@@ -14,7 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,20 +22,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Radio
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -53,28 +53,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import com.example.auth.AuthUserInfo
 import com.example.auth.GoogleAuthHelper
 import com.example.auth.findActivity
 import com.example.auth.toAuthUserInfo
 import com.example.data.CloudSyncRepository
+import com.example.data.LocalPrefsStore
 import com.example.player.ActivePlaybackMode
 import com.example.ui.components.CrystalBackdrop
-import com.example.ui.components.CrystalGlassActiveSheenBrush
 import com.example.ui.components.CrystalGlassSheenBrush
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.RainbowCrystalRimBrush
 import com.example.ui.components.SearchOverlayDialog
 import com.example.ui.components.ThemeStudioDialog
 import com.example.ui.components.YouSettingsSheet
+import com.example.ui.components.glossyCrystalPolishOverlay
+import com.example.ui.components.glossyFrostedPillBrush
+import com.example.ui.components.glossyJewelBaseBrush
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeFeedScreen
 import com.example.ui.screens.RadioHubScreen
@@ -87,9 +95,10 @@ import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.MainViewModelFactory
 import com.example.viewmodel.RootTab
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -100,9 +109,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val cloudRepo = CloudSyncRepository(applicationContext)
+        val prefsStore = LocalPrefsStore(applicationContext)
         setContent {
             BananaPlayAuthGate(
                 cloudRepo = cloudRepo,
+                prefsStore = prefsStore,
                 onPipEligibilityChanged = { eligible -> isVideoActiveForPip = eligible }
             )
         }
@@ -124,38 +135,79 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BananaPlayAuthGate(
     cloudRepo: CloudSyncRepository,
+    prefsStore: LocalPrefsStore,
     onPipEligibilityChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
-    var isSigningIn by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
-    var attemptedSilentSignIn by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
-        }
+    val firebaseReady = remember(context) {
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+    val googleConfigured = remember(context) {
+        GoogleAuthHelper.isGoogleSignInConfigured(context)
     }
 
+    var activeUser by remember {
+        mutableStateOf<AuthUserInfo?>(
+            if (firebaseReady) runCatching { Firebase.auth.currentUser?.toAuthUserInfo() }.getOrNull() else null
+        )
+    }
+    var isHydratingSession by remember { mutableStateOf(activeUser == null) }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    // Hydrate persisted Google/Email session from DataStore ONCE on cold launch so the app
+    // NEVER re-prompts for Google Sign-In after the user has already signed in.
     LaunchedEffect(Unit) {
-        if (currentUser == null && !attemptedSilentSignIn) {
-            attemptedSilentSignIn = true
-            val activity = context.findActivity()
-            if (activity != null) {
-                isSigningIn = true
-                GoogleAuthHelper.attemptAutoSignIn(activity)
-                isSigningIn = false
+        val fbUser = if (firebaseReady) {
+            runCatching { Firebase.auth.currentUser?.toAuthUserInfo() }.getOrNull()
+        } else null
+        if (fbUser != null) {
+            activeUser = fbUser
+            prefsStore.saveAuthUser(fbUser)
+        } else {
+            val saved = prefsStore.savedAuthUserFlow.first()
+            if (saved != null) {
+                activeUser = saved
+            }
+        }
+        isHydratingSession = false
+    }
+
+    // Keep Firebase auth updates synced into activeUser & DataStore without ever wiping
+    // a valid persisted session unexpectedly.
+    DisposableEffect(firebaseReady) {
+        if (!firebaseReady) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                val fbInfo = auth.currentUser?.toAuthUserInfo()
+                if (fbInfo != null) {
+                    activeUser = fbInfo
+                    scope.launch { prefsStore.saveAuthUser(fbInfo) }
+                }
+            }
+            runCatching { Firebase.auth.addAuthStateListener(listener) }
+            onDispose {
+                runCatching { Firebase.auth.removeAuthStateListener(listener) }
             }
         }
     }
 
-    val user = currentUser
+    if (isHydratingSession) {
+        val defaultTheme = remember { GlobalThemeCatalog.defaultTheme() }
+        BananaPlayTheme(globalTheme = defaultTheme) {
+            CrystalBackdrop(theme = defaultTheme) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = defaultTheme.accentPrimary)
+                }
+            }
+        }
+        return
+    }
+
+    val user = activeUser
     if (user == null) {
         LaunchedEffect(Unit) { onPipEligibilityChanged(false) }
         val defaultTheme = remember { GlobalThemeCatalog.defaultTheme() }
@@ -163,6 +215,7 @@ private fun BananaPlayAuthGate(
             AuthScreen(
                 theme = defaultTheme,
                 isSigningIn = isSigningIn,
+                isGoogleConfigured = googleConfigured,
                 errorMessage = authError,
                 onGoogleSignInClick = {
                     val activity = context.findActivity() ?: return@AuthScreen
@@ -170,10 +223,21 @@ private fun BananaPlayAuthGate(
                         isSigningIn = true
                         authError = null
                         val result = GoogleAuthHelper.signInWithGoogle(activity)
-                        result.onFailure { err ->
+                        result.onSuccess { signedInUser ->
+                            prefsStore.saveAuthUser(signedInUser)
+                            activeUser = signedInUser
+                        }.onFailure { err ->
                             authError = err.message ?: "Google Sign-In failed. Please try again."
                         }
                         isSigningIn = false
+                    }
+                },
+                onEmailSignIn = { email ->
+                    scope.launch {
+                        val profile = GoogleAuthHelper.createEmailProfile(email)
+                        prefsStore.saveAuthUser(profile)
+                        activeUser = profile
+                        authError = null
                     }
                 }
             )
@@ -185,7 +249,7 @@ private fun BananaPlayAuthGate(
                 key = user.uid,
                 factory = MainViewModelFactory(
                     application = app,
-                    authUser = user.toAuthUserInfo(),
+                    authUser = user,
                     cloudRepo = cloudRepo
                 )
             )
@@ -198,15 +262,23 @@ private fun BananaPlayAuthGate(
                         viewModel.prepareForSignOut()
                         GoogleAuthHelper.signOut(context)
                         val res = GoogleAuthHelper.signInWithGoogle(activity)
-                        res.onFailure { err ->
+                        res.onSuccess { switchedUser ->
+                            prefsStore.saveAuthUser(switchedUser)
+                            activeUser = switchedUser
+                        }.onFailure { err ->
+                            prefsStore.saveAuthUser(null)
                             authError = err.message
+                            activeUser = null
                         }
                     }
                 },
                 onSignOut = {
                     scope.launch {
                         viewModel.prepareForSignOut()
+                        prefsStore.saveAuthUser(null)
                         GoogleAuthHelper.signOut(context)
+                        authError = null
+                        activeUser = null
                     }
                 }
             )
@@ -276,6 +348,7 @@ private fun BananaPlayAuthenticatedApp(
                                 FloatingCrystalBottomDock(
                                     selectedTab = state.selectedTab,
                                     isYouOpen = state.showYouHub,
+                                    authUser = state.authUser,
                                     onSelectTab = { viewModel.selectTab(it) },
                                     onOpenYou = { viewModel.setShowYouHub(true) }
                                 )
@@ -300,7 +373,6 @@ private fun BananaPlayAuthenticatedApp(
                                     onPlayVideo = { viewModel.openVideo(it) },
                                     onToggleQueue = { viewModel.toggleQueueItem(it) },
                                     onOpenSearch = { viewModel.setShowSearchSheet(true) },
-                                    onOpenThemeStudio = { viewModel.setShowThemeStudio(true) },
                                     onOpenYouHub = { viewModel.setShowYouHub(true) }
                                 )
                             }
@@ -322,7 +394,6 @@ private fun BananaPlayAuthenticatedApp(
                                     onToggleRepeat = { viewModel.toggleMusicRepeat() },
                                     onSelectAcousticPreset = { viewModel.selectAcousticPreset(it) },
                                     onCycleSleepTimer = { viewModel.setSleepTimerMinutes(it) },
-                                    onOpenThemeStudio = { viewModel.setShowThemeStudio(true) },
                                     onRetry = {
                                         viewModel.loadMusicFeed(state.selectedMusicPlatform, state.selectedMusicMood)
                                     }
@@ -346,7 +417,6 @@ private fun BananaPlayAuthenticatedApp(
                                     onToggleFavorite = { viewModel.toggleFavoriteRadio(it) },
                                     onSelectAcousticPreset = { viewModel.selectAcousticPreset(it) },
                                     onCycleSleepTimer = { viewModel.setSleepTimerMinutes(it) },
-                                    onOpenThemeStudio = { viewModel.setShowThemeStudio(true) },
                                     onRetry = {
                                         viewModel.loadRadioStations(state.selectedRadioCategory, state.radioSearchQuery)
                                     }
@@ -430,6 +500,7 @@ private fun BananaPlayAuthenticatedApp(
                         onUpdatePrefs = { viewModel.updateMediaPrefs(it) },
                         onTogglePinnedTopic = { viewModel.togglePinnedTopic(it) },
                         onUnblockChannel = { viewModel.unblockChannel(it) },
+                        onSelectTheme = { viewModel.selectTheme(it) },
                         onOpenThemeStudio = { viewModel.setShowThemeStudio(true) },
                         onSwitchGoogleAccount = onSwitchGoogleAccount,
                         onSignOut = onSignOut,
@@ -467,68 +538,72 @@ private fun BananaPlayAuthenticatedApp(
     }
 }
 
+/**
+ * Floating crystal bottom dock where EVERY button (Home, Music, Radio, You)
+ * is a 360-degree perfectly circular (1:1) glossy polished jewel orb.
+ */
 @Composable
 private fun FloatingCrystalBottomDock(
     selectedTab: RootTab,
     isYouOpen: Boolean,
+    authUser: AuthUserInfo?,
     onSelectTab: (RootTab) -> Unit,
     onOpenYou: () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         shape = CircleShape,
         color = Color.Transparent,
         shadowElevation = 8.dp,
-        border = BorderStroke(1.3.dp, Color(0xF0FFFFFF))
+        border = BorderStroke(1.4.dp, Color(0xF5FFFFFF))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CrystalGlassSheenBrush)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CrystalDockTabItem(
+            CrystalRoundDockItem(
                 label = stringResource(R.string.tab_home),
                 selected = selectedTab == RootTab.HOME && !isYouOpen,
                 filledIcon = Icons.Filled.Home,
                 outlinedIcon = Icons.Outlined.Home,
                 onClick = { onSelectTab(RootTab.HOME) },
-                modifier = Modifier.weight(1f).testTag("nav_home")
+                modifier = Modifier.testTag("nav_home")
             )
-            CrystalDockTabItem(
+            CrystalRoundDockItem(
                 label = stringResource(R.string.tab_music),
                 selected = selectedTab == RootTab.MUSIC && !isYouOpen,
                 filledIcon = Icons.Filled.MusicNote,
                 outlinedIcon = Icons.Outlined.MusicNote,
                 onClick = { onSelectTab(RootTab.MUSIC) },
-                modifier = Modifier.weight(1f).testTag("nav_music")
+                modifier = Modifier.testTag("nav_music")
             )
-            CrystalDockTabItem(
+            CrystalRoundDockItem(
                 label = stringResource(R.string.tab_radio),
                 selected = selectedTab == RootTab.RADIO && !isYouOpen,
                 filledIcon = Icons.Filled.Radio,
                 outlinedIcon = Icons.Outlined.Radio,
                 onClick = { onSelectTab(RootTab.RADIO) },
-                modifier = Modifier.weight(1f).testTag("nav_radio")
+                modifier = Modifier.testTag("nav_radio")
             )
-            CrystalDockTabItem(
+            CrystalRoundYouDockItem(
                 label = stringResource(R.string.tab_you),
                 selected = isYouOpen,
-                filledIcon = Icons.Filled.Person,
-                outlinedIcon = Icons.Outlined.Person,
+                authUser = authUser,
                 onClick = onOpenYou,
-                modifier = Modifier.weight(1f).testTag("nav_you")
+                modifier = Modifier.testTag("nav_you")
             )
         }
     }
 }
 
 @Composable
-private fun CrystalDockTabItem(
+private fun CrystalRoundDockItem(
     label: String,
     selected: Boolean,
     filledIcon: ImageVector,
@@ -537,36 +612,178 @@ private fun CrystalDockTabItem(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGlobalTheme.current
+    val bgBrush = if (selected) {
+        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
+    } else {
+        glossyFrostedPillBrush(theme.accentPrimary, theme.accentSecondary)
+    }
+    val borderBrush = if (selected) {
+        Brush.verticalGradient(listOf(Color.White, Color(0xF0FFFFFF), Color.White))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White,
+                theme.accentPrimary.copy(alpha = 0.32f),
+                Color.White
+            )
+        )
+    }
+
     Surface(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = modifier.size(60.dp),
         shape = CircleShape,
         color = Color.Transparent,
-        border = if (selected) BorderStroke(1.3.dp, RainbowCrystalRimBrush) else null
+        shadowElevation = if (selected) 8.dp else 4.dp,
+        border = BorderStroke(1.5.dp, borderBrush)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .then(if (selected) Modifier.background(CrystalGlassActiveSheenBrush) else Modifier)
-                .padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .fillMaxSize()
+                .background(bgBrush)
+                .glossyCrystalPolishOverlay(isSelected = selected, isCircle = true),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = if (selected) filledIcon else outlinedIcon,
-                contentDescription = label,
-                tint = if (selected) theme.accentPrimary else theme.textSecondary,
-                modifier = Modifier.size(22.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Icon(
+                    imageVector = if (selected) filledIcon else outlinedIcon,
+                    contentDescription = label,
+                    tint = if (selected) Color.White else theme.textPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) Color.White else theme.textPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 360-degree perfectly circular glossy You dock button displaying the signed-in
+ * Google account profile avatar/initial together with an email badge icon.
+ */
+@Composable
+private fun CrystalRoundYouDockItem(
+    label: String,
+    selected: Boolean,
+    authUser: AuthUserInfo?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalGlobalTheme.current
+    val bgBrush = if (selected) {
+        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
+    } else {
+        glossyFrostedPillBrush(theme.accentPrimary, theme.accentSecondary)
+    }
+    val borderBrush = if (selected) {
+        Brush.verticalGradient(listOf(Color.White, Color(0xF0FFFFFF), Color.White))
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White,
+                theme.accentPrimary.copy(alpha = 0.36f),
+                Color.White
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) theme.accentPrimary else theme.textSecondary,
-                maxLines = 1
-            )
+        )
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(60.dp),
+        shape = CircleShape,
+        color = Color.Transparent,
+        shadowElevation = if (selected) 8.dp else 4.dp,
+        border = BorderStroke(1.5.dp, borderBrush)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgBrush)
+                .glossyCrystalPolishOverlay(isSelected = selected, isCircle = true),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Box(modifier = Modifier.size(25.dp), contentAlignment = Alignment.Center) {
+                    val photoUrl = authUser?.photoUrl
+                    if (!photoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = photoUrl,
+                            contentDescription = authUser.email.ifBlank { label },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, Color.White, CircleShape)
+                        )
+                    } else if (authUser != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(23.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) Color.White.copy(alpha = 0.24f) else theme.accentPrimary.copy(alpha = 0.18f)
+                                )
+                                .border(1.dp, if (selected) Color.White else theme.accentPrimary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = (authUser.email.ifBlank { authUser.displayName }).take(1).uppercase(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) Color.White else theme.accentPrimary
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = label,
+                            tint = if (selected) Color.White else theme.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+
+                    // Signed-in Email badge icon on the You avatar
+                    if (authUser != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEA4335))
+                                .border(0.8.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Email,
+                                contentDescription = "Signed in with ${authUser.email}",
+                                tint = Color.White,
+                                modifier = Modifier.size(7.5.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) Color.White else theme.textPrimary,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

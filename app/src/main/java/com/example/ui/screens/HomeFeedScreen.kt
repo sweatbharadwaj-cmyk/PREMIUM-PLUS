@@ -1,15 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -22,12 +22,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Subscriptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,16 +42,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.MediaCatalog
 import com.example.model.VideoItem
 import com.example.ui.components.BrandLogoHeader
 import com.example.ui.components.CrystalIconButton
 import com.example.ui.components.CrystalPill
+import com.example.ui.components.GlossyCrystalActionButton
 import com.example.ui.components.VideoFeedCard
 import com.example.ui.theme.LocalGlobalTheme
 import com.example.viewmodel.BananaPlayUiState
@@ -69,7 +74,6 @@ fun HomeFeedScreen(
     onPlayVideo: (VideoItem) -> Unit,
     onToggleQueue: (VideoItem) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenThemeStudio: () -> Unit,
     onOpenYouHub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -94,7 +98,7 @@ fun HomeFeedScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Top Crystal Glass Action Header
+        // Top Crystal Glass Action Header (Theme moved inside You Hub; Search is glossy polished pill)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -108,47 +112,73 @@ fun HomeFeedScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CrystalIconButton(
+                CrystalPill(
+                    label = stringResource(R.string.action_search),
+                    selected = false,
                     onClick = onOpenSearch,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = stringResource(R.string.action_search),
+                            tint = theme.accentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
                     modifier = Modifier.testTag("home_search_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.action_search),
-                        tint = theme.textPrimary
-                    )
-                }
-
-                CrystalIconButton(
-                    onClick = onOpenThemeStudio,
-                    modifier = Modifier.testTag("home_theme_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Palette,
-                        contentDescription = stringResource(R.string.action_themes),
-                        tint = theme.accentPrimary
-                    )
-                }
+                )
 
                 CrystalIconButton(
                     onClick = onOpenYouHub,
-                    highlighted = true,
+                    size = 46.dp,
+                    highlighted = state.showYouHub,
                     modifier = Modifier.testTag("home_you_button")
                 ) {
-                    val photoUrl = state.authUser?.photoUrl
-                    if (!photoUrl.isNullOrBlank()) {
-                        coil.compose.AsyncImage(
-                            model = photoUrl,
-                            contentDescription = state.authUser.displayName,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = stringResource(R.string.tab_you),
-                            tint = theme.textPrimary
-                        )
+                    val user = state.authUser
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val photoUrl = user?.photoUrl
+                        if (!photoUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = photoUrl,
+                                contentDescription = user.email.ifBlank { user.displayName },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(3.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else if (user != null) {
+                            Text(
+                                text = (user.email.ifBlank { user.displayName }).take(1).uppercase(),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (state.showYouHub) Color.White else theme.accentPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = stringResource(R.string.tab_you),
+                                tint = if (state.showYouHub) Color.White else theme.textPrimary
+                            )
+                        }
+                        if (user != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(2.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEA4335))
+                                    .border(1.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Email,
+                                    contentDescription = user.email,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -191,7 +221,7 @@ fun HomeFeedScreen(
             }
         }
 
-        // Category Pill Strip
+        // Glossy Polished Category Pill Strip (For You, Subscriptions, Motivation, etc.)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -200,6 +230,7 @@ fun HomeFeedScreen(
                 CrystalPill(
                     label = MediaCatalog.shortCategoryLabel(cat),
                     selected = state.selectedCategory == cat && state.homeSearchQuery.isBlank(),
+                    showDiamondsWhenSelected = true,
                     onClick = { onSelectCategory(cat) },
                     modifier = Modifier.testTag("category_pill_${cat.lowercase().replace(" ", "_")}")
                 )
@@ -216,6 +247,7 @@ fun HomeFeedScreen(
                     CrystalPill(
                         label = topic,
                         selected = state.selectedLiveTopic == topic,
+                        showDiamondsWhenSelected = true,
                         onClick = { onSelectLiveTopic(topic) }
                     )
                 }
@@ -284,8 +316,16 @@ fun HomeFeedScreen(
                                 color = theme.textSecondary
                             )
                             if (state.selectedCategory != "Subscriptions") {
-                                Button(onClick = onRefresh, modifier = Modifier.testTag("retry_feed_button")) {
-                                    Text(stringResource(R.string.player_retry))
+                                GlossyCrystalActionButton(
+                                    onClick = onRefresh,
+                                    modifier = Modifier.testTag("retry_feed_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.player_retry),
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
