@@ -48,9 +48,10 @@ data class StreamManifest(
     val audioOnlyUrl: String?,
     val hlsManifestUrl: String?,
     val qualities: List<StreamQualityOption> = emptyList(),
-    val userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    val userAgent: String = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
     val durationSec: Long = 0L,
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val sourceTag: String = ""
 )
 
 @Immutable
@@ -138,7 +139,7 @@ data class MediaPrefs(
     val brightness: Float = 1.0f,
     val volume: Float = 0.85f,
     val aspectMode: String = "fit", // fit, fill, stretch
-    val preferredQuality: String = "1080p",
+    val preferredQuality: String = "Auto",
     val autoplayNext: Boolean = true,
     val backgroundAudio: Boolean = true,
     val sponsorBlock: Boolean = true
@@ -156,7 +157,6 @@ data class PrivateDnsPreset(
 object MediaCatalog {
     val VIDEO_CATEGORIES = listOf(
         "For You",
-        "Subscriptions",
         "Motivation",
         "AI",
         "Tech & Mobile",

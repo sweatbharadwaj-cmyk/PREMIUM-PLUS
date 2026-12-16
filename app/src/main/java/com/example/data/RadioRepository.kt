@@ -203,4 +203,48 @@ class RadioRepository(
             else -> fallback
         }
     }
+
+    suspend fun resolveDirectRadioStreamUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+        val clean = rawUrl.trim()
+        val path = clean.substringBefore('?').lowercase()
+        if (!path.endsWith(".pls") && !path.endsWith(".m3u")) {
+            return@withContext clean
+        }
+        val req = Request.Builder()
+            .url(clean)
+            .header("User-Agent", "BananaPlayRadio/1.0")
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use clean
+                val body = resp.body?.string().orEmpty()
+                extractStreamFromPlaylistText(clean, body) ?: clean
+            }
+        }.getOrElse { clean }
+    }
+
+    internal fun extractStreamFromPlaylistText(rawUrl: String, body: String): String? {
+        if (body.isBlank()) return null
+        val path = rawUrl.substringBefore('?').lowercase()
+        if (path.endsWith(".pls")) {
+            val fileLine = body.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { line ->
+                    line.startsWith("File", ignoreCase = true) && line.contains('=')
+                }
+            val candidate = fileLine?.substringAfter('=')?.trim()
+            if (!candidate.isNullOrBlank() && (candidate.startsWith("http://") || candidate.startsWith("https://"))) {
+                return candidate
+            }
+        }
+        if (path.endsWith(".m3u")) {
+            val candidate = body.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { line ->
+                    !line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://"))
+                }
+            if (!candidate.isNullOrBlank()) return candidate
+        }
+        return null
+    }
 }

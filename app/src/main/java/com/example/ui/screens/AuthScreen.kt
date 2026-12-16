@@ -24,10 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Subscriptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,17 +46,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.ui.components.CrystalBackdrop
 import com.example.ui.components.GlossyCrystalActionButton
 import com.example.ui.components.RainbowCrystalRimBrush
+import com.example.ui.components.crystalGlassSheenBrush
 import com.example.ui.theme.GlobalAppTheme
 import com.example.ui.theme.LocalGlobalTheme
 
@@ -68,11 +61,10 @@ fun AuthScreen(
     isGoogleConfigured: Boolean,
     errorMessage: String?,
     onGoogleSignInClick: () -> Unit,
-    onEmailSignIn: (String) -> Unit,
+    onGuestSignInClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeTheme = LocalGlobalTheme.current
-    var emailInput by remember { mutableStateOf("") }
 
     CrystalBackdrop(theme = theme) {
         Box(
@@ -94,7 +86,7 @@ fun AuthScreen(
                 // Real Rainbow Crystal App Emblem
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = Color(0xFFF8FAFC),
+                    color = activeTheme.thumbPlaceholderColor,
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .size(92.dp)
@@ -167,13 +159,13 @@ fun AuthScreen(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0x1AE11D48),
-                        border = BorderStroke(1.dp, Color(0x88E11D48))
+                        color = activeTheme.errorContainerColor,
+                        border = BorderStroke(1.dp, activeTheme.errorContentColor.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = errorMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF9F1239),
+                            color = activeTheme.errorContentColor,
                             modifier = Modifier.padding(14.dp),
                             textAlign = TextAlign.Center
                         )
@@ -231,62 +223,39 @@ fun AuthScreen(
                     }
                 }
 
-                // Direct Email Sign-In (saved once permanently in DataStore so the user never loops)
-                if (!isGoogleConfigured || !errorMessage.isNullOrBlank()) {
-                    OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it },
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Email,
-                                contentDescription = null,
-                                tint = activeTheme.accentPrimary
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                text = "Enter your Gmail address",
-                                color = activeTheme.textSecondary
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color(0xF5FFFFFF),
-                            unfocusedContainerColor = Color(0xE8FFFFFF),
-                            focusedBorderColor = activeTheme.accentPrimary,
-                            unfocusedBorderColor = activeTheme.glassBorder,
-                            focusedTextColor = activeTheme.textPrimary,
-                            unfocusedTextColor = activeTheme.textPrimary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    GlossyCrystalActionButton(
-                        onClick = {
-                            val clean = emailInput.trim().ifBlank { "user@gmail.com" }
-                            onEmailSignIn(clean)
-                        },
-                        enabled = !isSigningIn,
-                        accentPrimary = activeTheme.accentPrimary,
-                        accentSecondary = activeTheme.accentSecondary,
+                // Instant Guest Mode CTA (stores library & preferences locally on device)
+                Surface(
+                    onClick = onGuestSignInClick,
+                    enabled = !isSigningIn,
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.4.dp, activeTheme.glassBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("guest_sign_in_button")
+                ) {
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("email_sign_in_button")
+                            .fillMaxSize()
+                            .background(crystalGlassSheenBrush(activeTheme))
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Email,
+                            imageVector = Icons.Filled.PersonOutline,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = activeTheme.accentPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.size(10.dp))
                         Text(
-                            text = if (emailInput.isBlank()) "Continue to BananaPlay" else "Sign in & Stay Signed In",
+                            text = stringResource(R.string.auth_continue_guest),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = activeTheme.textPrimary
                         )
                     }
                 }

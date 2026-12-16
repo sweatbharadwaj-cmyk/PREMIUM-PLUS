@@ -1,17 +1,22 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.example.R
 
 val PlusJakartaSans = FontFamily(
@@ -110,19 +115,45 @@ fun BananaPlayTheme(
     globalTheme: GlobalAppTheme = GlobalThemeCatalog.defaultTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = lightColorScheme(
-        primary = globalTheme.accentPrimary,
-        onPrimary = Color.White,
-        secondary = globalTheme.accentSecondary,
-        onSecondary = Color.White,
-        background = globalTheme.pageBgStart,
-        onBackground = globalTheme.textPrimary,
-        surface = Color(0xF5FFFFFF),
-        onSurface = globalTheme.textPrimary,
-        surfaceVariant = Color(0xFFF3F4F6),
-        onSurfaceVariant = globalTheme.textSecondary,
-        outline = globalTheme.glassBorder
-    )
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        LaunchedEffect(view, globalTheme.isDark) {
+            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !globalTheme.isDark
+            controller.isAppearanceLightNavigationBars = !globalTheme.isDark
+        }
+    }
+
+    val colorScheme = if (globalTheme.isDark) {
+        darkColorScheme(
+            primary = globalTheme.accentPrimary,
+            onPrimary = Color.White,
+            secondary = globalTheme.accentSecondary,
+            onSecondary = Color.White,
+            background = globalTheme.pageBgStart,
+            onBackground = globalTheme.textPrimary,
+            surface = globalTheme.sheetContainerColor,
+            onSurface = globalTheme.textPrimary,
+            surfaceVariant = globalTheme.glassBg,
+            onSurfaceVariant = globalTheme.textSecondary,
+            outline = globalTheme.glassBorder
+        )
+    } else {
+        lightColorScheme(
+            primary = globalTheme.accentPrimary,
+            onPrimary = Color.White,
+            secondary = globalTheme.accentSecondary,
+            onSecondary = Color.White,
+            background = globalTheme.pageBgStart,
+            onBackground = globalTheme.textPrimary,
+            surface = globalTheme.sheetContainerColor,
+            onSurface = globalTheme.textPrimary,
+            surfaceVariant = Color(0xFFF3F4F6),
+            onSurfaceVariant = globalTheme.textSecondary,
+            outline = globalTheme.glassBorder
+        )
+    }
 
     CompositionLocalProvider(LocalGlobalTheme provides globalTheme) {
         MaterialTheme(

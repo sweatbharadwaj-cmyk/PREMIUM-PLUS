@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +13,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -42,21 +34,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.R
-import com.example.model.MediaCatalog
 import com.example.model.VideoItem
 import com.example.ui.components.BrandLogoHeader
-import com.example.ui.components.CrystalIconButton
-import com.example.ui.components.CrystalPill
 import com.example.ui.components.GlossyCrystalActionButton
 import com.example.ui.components.VideoFeedCard
 import com.example.ui.theme.LocalGlobalTheme
@@ -66,15 +51,11 @@ import com.example.viewmodel.BananaPlayUiState
 @Composable
 fun HomeFeedScreen(
     state: BananaPlayUiState,
-    onSelectCategory: (String) -> Unit,
-    onSelectLiveTopic: (String) -> Unit,
     onRefresh: () -> Unit,
     onClearSearch: () -> Unit,
     onLoadMore: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
     onToggleQueue: (VideoItem) -> Unit,
-    onOpenSearch: () -> Unit,
-    onOpenYouHub: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGlobalTheme.current
@@ -98,7 +79,7 @@ fun HomeFeedScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Top Crystal Glass Action Header (Theme moved inside You Hub; Search is glossy polished pill)
+        // Clean Brand Header (Search & Category Browse moved into bottom Menu)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,80 +87,20 @@ fun HomeFeedScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            BrandLogoHeader()
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CrystalPill(
-                    label = stringResource(R.string.action_search),
-                    selected = false,
-                    onClick = onOpenSearch,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = stringResource(R.string.action_search),
-                            tint = theme.accentPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("home_search_button")
-                )
-
-                CrystalIconButton(
-                    onClick = onOpenYouHub,
-                    size = 46.dp,
-                    highlighted = state.showYouHub,
-                    modifier = Modifier.testTag("home_you_button")
+            BrandLogoHeader(modifier = Modifier.weight(1f))
+            if (state.selectedCategory != "For You" && state.homeSearchQuery.isBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = theme.glassActiveBg,
+                    border = BorderStroke(1.dp, theme.glassActiveBorder)
                 ) {
-                    val user = state.authUser
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val photoUrl = user?.photoUrl
-                        if (!photoUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = photoUrl,
-                                contentDescription = user.email.ifBlank { user.displayName },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(3.dp)
-                                    .clip(CircleShape)
-                            )
-                        } else if (user != null) {
-                            Text(
-                                text = (user.email.ifBlank { user.displayName }).take(1).uppercase(),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (state.showYouHub) Color.White else theme.accentPrimary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = stringResource(R.string.tab_you),
-                                tint = if (state.showYouHub) Color.White else theme.textPrimary
-                            )
-                        }
-                        if (user != null) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(2.dp)
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFEA4335))
-                                    .border(1.dp, Color.White, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Email,
-                                    contentDescription = user.email,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = state.selectedCategory,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.accentPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
@@ -221,39 +142,6 @@ fun HomeFeedScreen(
             }
         }
 
-        // Glossy Polished Category Pill Strip (For You, Subscriptions, Motivation, etc.)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(MediaCatalog.VIDEO_CATEGORIES, key = { it }) { cat ->
-                CrystalPill(
-                    label = MediaCatalog.shortCategoryLabel(cat),
-                    selected = state.selectedCategory == cat && state.homeSearchQuery.isBlank(),
-                    showDiamondsWhenSelected = true,
-                    onClick = { onSelectCategory(cat) },
-                    modifier = Modifier.testTag("category_pill_${cat.lowercase().replace(" ", "_")}")
-                )
-            }
-        }
-
-        // Live Subtopics Strip when Live category is selected
-        if (state.selectedCategory == "Live" && state.homeSearchQuery.isBlank()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(MediaCatalog.LIVE_SUBTOPICS, key = { it }) { topic ->
-                    CrystalPill(
-                        label = topic,
-                        selected = state.selectedLiveTopic == topic,
-                        showDiamondsWhenSelected = true,
-                        onClick = { onSelectLiveTopic(topic) }
-                    )
-                }
-            }
-        }
-
         // Video Feed Body with Pull-to-Refresh
         PullToRefreshBox(
             isRefreshing = state.isHomeRefreshing,
@@ -291,42 +179,32 @@ fun HomeFeedScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
-                                imageVector = if (state.selectedCategory == "Subscriptions") Icons.Filled.Subscriptions else Icons.Filled.Refresh,
+                                imageVector = Icons.Filled.Refresh,
                                 contentDescription = null,
                                 tint = theme.accentPrimary,
                                 modifier = Modifier.size(48.dp)
                             )
                             Text(
-                                text = if (state.selectedCategory == "Subscriptions") {
-                                    stringResource(R.string.empty_subscriptions_title)
-                                } else {
-                                    stringResource(R.string.empty_feed_title)
-                                },
+                                text = stringResource(R.string.empty_feed_title),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = theme.textPrimary
                             )
                             Text(
-                                text = if (state.selectedCategory == "Subscriptions") {
-                                    stringResource(R.string.empty_subscriptions_hint)
-                                } else {
-                                    stringResource(R.string.empty_feed_hint)
-                                },
+                                text = stringResource(R.string.empty_feed_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = theme.textSecondary
                             )
-                            if (state.selectedCategory != "Subscriptions") {
-                                GlossyCrystalActionButton(
-                                    onClick = onRefresh,
-                                    modifier = Modifier.testTag("retry_feed_button")
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.player_retry),
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            GlossyCrystalActionButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.testTag("retry_feed_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.player_retry),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

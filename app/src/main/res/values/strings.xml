@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">BananaPlay</string>
+    <string name="app_name">Alpha Premium Plus</string>
     <string name="brand_subtitle">Crystal Cinema</string>
     <string name="tab_home">Home</string>
     <string name="tab_music">Music</string>
     <string name="tab_radio">Radio</string>
+    <string name="tab_menu">Menu</string>
     <string name="tab_you">You</string>
     <string name="search_placeholder">Search videos, channels, or paste stream link…</string>
     <string name="music_search_placeholder">Search songs, artists, podcasts…</string>
@@ -25,22 +26,21 @@
     <string name="action_acoustic_fx">Acoustic FX</string>
     <string name="action_switch_account">Switch Account</string>
     <string name="action_sign_out">Sign Out</string>
-    <string name="auth_tagline">Sign in with your Google account for your personalized video feed, synced history, subscriptions, and BananaPlay MX Cinema Player.</string>
+    <string name="auth_tagline">Sign in with Google to sync your library across devices, or continue straight into Guest Mode with local storage.</string>
     <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_continue_guest">Continue as Guest</string>
     <string name="auth_signing_in">Signing in with Google…</string>
-    <string name="auth_feat_feed_title">Instant HD Feed &amp; Native Playback</string>
-    <string name="auth_feat_feed_desc">Scroll smoothly and watch videos, live channels, and trending hits in BananaPlay Native Cinema Player.</string>
-    <string name="auth_feat_player_title">MX Gesture Cinema + Landscape Mode</string>
-    <string name="auth_feat_player_desc">Swipe brightness, volume, horizontal scrub seek, 2x hold boost, chapters, and crystal fullscreen HUD.</string>
-    <string name="auth_feat_sync_title">Cloud Sync with Your Account</string>
-    <string name="auth_feat_sync_desc">Your subscriptions, Watch Later queue, watch history, and Crystal Glass themes stay synced.</string>
-    <string name="auth_feat_music_title">Crystal Music, Synced Lyrics &amp; Live FM</string>
-    <string name="auth_feat_music_desc">Listen with Acoustic FX presets and tune into live Indian &amp; global FM radio stations.</string>
-    <string name="auth_privacy_note">Secured with Google Identity &amp; Firebase Cloud Sync. Only your account can read or write your library.</string>
+    <string name="auth_feat_feed_title">Instant HD Feed &amp; Native ExoPlayer</string>
+    <string name="auth_feat_feed_desc">Scroll smoothly and watch videos, live channels, and trending hits natively inside Alpha Premium Plus.</string>
+    <string name="auth_feat_player_title">Full-Screen Cinema, Gestures &amp; PiP</string>
+    <string name="auth_feat_player_desc">Swipe brightness, volume, scrub seek, 2x boost, SponsorBlock auto-skip, and Picture-in-Picture.</string>
+    <string name="auth_feat_sync_title">Google Cloud Sync or Local Guest Mode</string>
+    <string name="auth_feat_sync_desc">Sync Watch Later, history, and themes with Google, or keep everything locally on-device as a Guest.</string>
+    <string name="auth_feat_music_title">Crystal Music, 8D Audio &amp; Live FM</string>
+    <string name="auth_feat_music_desc">Real 8D stereo panning, spatial reverb, live audio spectrum bars, and Indian &amp; global FM stations.</string>
+    <string name="auth_privacy_note">Google Sign-In uses Credential Manager &amp; Firebase Auth. Guest Mode keeps your data strictly local on this device.</string>
     <string name="empty_feed_title">No videos loaded yet</string>
     <string name="empty_feed_hint">Pull to refresh or tap retry to load fresh live videos.</string>
-    <string name="empty_subscriptions_title">No subscribed channels yet</string>
-    <string name="empty_subscriptions_hint">Subscribe to creators while watching to build your personal feed.</string>
     <string name="empty_queue_title">Your Watch Later queue is empty</string>
     <string name="empty_history_title">No watch history yet</string>
     <string name="empty_radio_title">No stations matched</string>

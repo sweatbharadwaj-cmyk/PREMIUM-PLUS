@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,7 +44,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
@@ -52,7 +52,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -62,8 +61,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,12 +72,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,11 +114,11 @@ import com.example.model.VideoItem
 import com.example.model.formatTimecode
 import com.example.player.PlaybackSnapshot
 import com.example.ui.components.CrystalDarkHudSheenBrush
-import com.example.ui.components.CrystalGlassSheenBrush
 import com.example.ui.components.CrystalPill
 import com.example.ui.components.RainbowCrystalRimBrush
-import com.example.ui.components.RedRoundSubscribeButton
 import com.example.ui.components.VideoFeedCard
+import com.example.ui.components.crystalCardBorderBrush
+import com.example.ui.components.crystalGlassSheenBrush
 import com.example.ui.components.glossyCrystalPolishOverlay
 import com.example.ui.components.glossyJewelBaseBrush
 import com.example.ui.theme.LocalGlobalTheme
@@ -128,7 +129,6 @@ import kotlin.math.roundToInt
 
 private val SPEED_CYCLE = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f)
 private val ASPECT_CYCLE = listOf("fit", "fill", "stretch")
-private val SLEEP_CYCLE = listOf(0, 15, 30, 60)
 
 private enum class MxDragAxis { NONE, BRIGHTNESS, VOLUME, SEEK }
 
@@ -139,8 +139,7 @@ fun VideoWatchScreen(
     state: BananaPlayUiState,
     playback: PlaybackSnapshot,
     exoPlayer: ExoPlayer,
-    isSubscribed: Boolean,
-    inQueue: Boolean,
+    isInPipMode: Boolean = false,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -152,10 +151,11 @@ fun VideoWatchScreen(
     onRetry: () -> Unit,
     onSelectVideo: (VideoItem) -> Unit,
     onSwitchToAudio: (VideoItem) -> Unit,
-    onToggleSubscribe: () -> Unit,
     onToggleQueue: (VideoItem) -> Unit,
+    onBlockChannel: (String) -> Unit,
     onChangeSpeed: (Float) -> Unit,
     onChangeAspect: (String) -> Unit,
+    onChangeBrightness: (Float) -> Unit,
     onChangeVolume: (Float) -> Unit,
     onToggleSponsorBlock: () -> Unit,
     onCycleSleepTimer: (Int) -> Unit,
@@ -168,18 +168,19 @@ fun VideoWatchScreen(
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
     val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE || isInPipMode
 
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showLandscapeUpNext by remember { mutableStateOf(false) }
-    var sleepIdx by remember { mutableIntStateOf(0) }
 
-    // MX Player Real Hardware Brightness & System Volume state
     var brightnessLevel by remember {
         val currentWinBright = activity?.window?.attributes?.screenBrightness ?: -1f
-        mutableFloatStateOf(if (currentWinBright in 0.05f..1.0f) currentWinBright else state.mediaPrefs.brightness.coerceIn(0.2f, 1f))
+        mutableFloatStateOf(
+            if (currentWinBright in 0.05f..1.0f) currentWinBright
+            else state.mediaPrefs.brightness.coerceIn(0.2f, 1f)
+        )
     }
     var systemVolumeRatio by remember {
         val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
@@ -187,7 +188,6 @@ fun VideoWatchScreen(
         mutableFloatStateOf((curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f))
     }
 
-    // MX Gesture HUD states
     var activeDragAxis by remember { mutableStateOf(MxDragAxis.NONE) }
     var scrubDeltaMs by remember { mutableLongStateOf(0L) }
     var scrubStartPosMs by remember { mutableLongStateOf(0L) }
@@ -207,7 +207,6 @@ fun VideoWatchScreen(
         showLandscapeUpNext = false
     }
 
-    // Back handler: exit landscape first, otherwise minimize player
     BackHandler {
         when {
             showQualityMenu -> showQualityMenu = false
@@ -217,8 +216,7 @@ fun VideoWatchScreen(
         }
     }
 
-    // True Edge-to-Edge Immersive Mode in Landscape
-    LaunchedEffect(isLandscape) {
+    LaunchedEffect(isLandscape, theme.isDark) {
         val window = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -226,11 +224,12 @@ fun VideoWatchScreen(
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.isAppearanceLightStatusBars = !theme.isDark
+            controller.isAppearanceLightNavigationBars = !theme.isDark
             showLandscapeUpNext = false
         }
     }
 
-    // Restore portrait orientation, window brightness, and system bars when WatchScreen leaves composition
     DisposableEffect(Unit) {
         onDispose {
             onBoostSpeed(false)
@@ -242,11 +241,12 @@ fun VideoWatchScreen(
                 act.window.attributes = lp
                 val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
                 controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = !theme.isDark
+                controller.isAppearanceLightNavigationBars = !theme.isDark
             }
         }
     }
 
-    // Auto-hide HUD while playing
     LaunchedEffect(showControls, playback.isPlaying, showQualityMenu, showLandscapeUpNext, activeDragAxis) {
         if (showControls && playback.isPlaying && !showQualityMenu && !showLandscapeUpNext && activeDragAxis == MxDragAxis.NONE) {
             delay(3800L)
@@ -254,7 +254,6 @@ fun VideoWatchScreen(
         }
     }
 
-    // Clear quick tap badge after short pulse
     LaunchedEffect(quickHudBadge) {
         if (quickHudBadge != null) {
             delay(950L)
@@ -275,6 +274,7 @@ fun VideoWatchScreen(
     }
 
     val qualities = state.activeManifest?.qualities.orEmpty()
+    val errMsg = state.streamError ?: playback.errorMessage
 
     Column(
         modifier = modifier
@@ -285,7 +285,7 @@ fun VideoWatchScreen(
                 else Modifier.statusBarsPadding().navigationBarsPadding()
             )
     ) {
-        // ==================== NATIVE MX / BANANA CINEMA VIDEO STAGE ====================
+        // ==================== 100% NATIVE EXOPLAYER VIDEO STAGE ====================
         Box(
             modifier = if (isLandscape) {
                 Modifier
@@ -298,7 +298,6 @@ fun VideoWatchScreen(
                     .background(Color.Black)
             }
         ) {
-            // 100% Native Android Media3 ExoPlayer Surface
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -319,7 +318,39 @@ fun VideoWatchScreen(
                 }
             )
 
-            // Pro MX Player / Banana Browser Gesture Layer (Tap, Double-Tap, Long-Press 2x Boost, Brightness, Volume, Horizontal Scrub)
+            // Crisp thumbnail stage backdrop while resolving or initial startup buffering
+            if (state.isResolvingStream || (playback.isBuffering && playback.currentPositionMs == 0L && !playback.isPlaying && errMsg == null)) {
+                var stageThumb by remember(video.id, video.thumbnail) {
+                    mutableStateOf(
+                        video.thumbnail.trim().let { raw ->
+                            when {
+                                raw.startsWith("https://") -> raw
+                                raw.startsWith("//") -> "https:$raw"
+                                raw.startsWith("http://") -> raw.replaceFirst("http://", "https://")
+                                else -> video.fallbackThumbnail
+                            }
+                        }
+                    )
+                }
+                AsyncImage(
+                    model = stageThumb,
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    onError = {
+                        if (stageThumb != video.fallbackThumbnail) {
+                            stageThumb = video.fallbackThumbnail
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x55000000))
+                )
+            }
+
+            // MX Gesture Layer: Tap, Double-Tap (±10s), Long-Press (2x Boost), Left Brightness, Right Volume, Horizontal Scrub
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -345,9 +376,7 @@ fun VideoWatchScreen(
                                 }
                             },
                             onLongPress = {
-                                if (!isLocked) {
-                                    onBoostSpeed(true)
-                                }
+                                if (!isLocked) onBoostSpeed(true)
                             },
                             onPress = {
                                 tryAwaitRelease()
@@ -357,12 +386,11 @@ fun VideoWatchScreen(
                     }
                     .pointerInput(isLocked, playback.durationMs) {
                         detectDragGestures(
-                            onDragStart = { startOffset ->
+                            onDragStart = { _ ->
                                 if (isLocked) return@detectDragGestures
                                 activeDragAxis = MxDragAxis.NONE
                                 scrubDeltaMs = 0L
                                 scrubStartPosMs = playback.currentPositionMs
-                                // Refresh hardware volume on gesture start
                                 audioManager?.let { am ->
                                     val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                     val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -370,7 +398,9 @@ fun VideoWatchScreen(
                                 }
                             },
                             onDragEnd = {
-                                if (activeDragAxis == MxDragAxis.SEEK && scrubDeltaMs != 0L) {
+                                if (activeDragAxis == MxDragAxis.BRIGHTNESS) {
+                                    onChangeBrightness(brightnessLevel)
+                                } else if (activeDragAxis == MxDragAxis.SEEK && scrubDeltaMs != 0L) {
                                     val dur = playback.durationMs.coerceAtLeast(1L)
                                     val target = (scrubStartPosMs + scrubDeltaMs).coerceIn(0L, dur)
                                     onSeekTo(target)
@@ -455,7 +485,7 @@ fun VideoWatchScreen(
                 }
             }
 
-            // MX Vertical Brightness Meter (Left Edge)
+            // MX Vertical Brightness Meter
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeDragAxis == MxDragAxis.BRIGHTNESS,
                 enter = fadeIn(),
@@ -471,7 +501,7 @@ fun VideoWatchScreen(
                 )
             }
 
-            // MX Vertical Volume Meter (Right Edge)
+            // MX Vertical Volume Meter
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeDragAxis == MxDragAxis.VOLUME,
                 enter = fadeIn(),
@@ -487,7 +517,7 @@ fun VideoWatchScreen(
                 )
             }
 
-            // MX Horizontal Scrub Seek Preview Pill (Center)
+            // MX Horizontal Scrub Seek Preview Pill
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeDragAxis == MxDragAxis.SEEK,
                 enter = fadeIn(),
@@ -545,7 +575,7 @@ fun VideoWatchScreen(
             }
 
             // Buffering / Resolving Native Stream Loader
-            if (state.isResolvingStream || playback.isBuffering) {
+            if (!isInPipMode && errMsg == null && (state.isResolvingStream || playback.isBuffering)) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -566,13 +596,12 @@ fun VideoWatchScreen(
                 }
             }
 
-            // Native Stream Error Overlay (ZERO YouTube Branding — Pure BananaPlay Retry / Next)
-            val errMsg = state.streamError ?: playback.errorMessage
+            // 100% Native Retry + Up Next Error Overlay (ZERO WebView, ZERO Chrome Redirect)
             if (errMsg != null && !state.isResolvingStream) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xE0090D16))
+                        .background(Color(0xE6090D16))
                         .padding(20.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -592,41 +621,57 @@ fun VideoWatchScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
                             onClick = onRetry,
                             shape = CircleShape,
                             color = Color(0xFFE11D48),
                             border = BorderStroke(1.dp, Color(0x88FFFFFF)),
-                            modifier = Modifier.testTag("player_retry_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("player_retry_btn")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Text(stringResource(R.string.player_retry), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = stringResource(R.string.player_retry),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-                        if (state.relatedVideos.isNotEmpty()) {
+                        if (state.relatedVideos.isNotEmpty() || state.savedQueue.isNotEmpty()) {
                             Surface(
                                 onClick = onPlayNext,
                                 shape = CircleShape,
                                 color = Color.Transparent,
-                                border = BorderStroke(1.dp, Color(0x80FFFFFF))
+                                border = BorderStroke(1.dp, Color(0x80FFFFFF)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("player_error_up_next_btn")
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .background(CrystalDarkHudSheenBrush)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(Icons.Filled.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Text("Play Next", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                    Text("Up Next", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 }
                             }
+                        }
+                        IconButton(
+                            onClick = { if (isLandscape) exitLandscapeToPortrait() else onMinimize() },
+                            modifier = Modifier.testTag("player_error_minimize_btn")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close error overlay", tint = Color.White)
                         }
                     }
                 }
@@ -634,7 +679,7 @@ fun VideoWatchScreen(
 
             // ==================== CRYSTAL MX CINEMA HUD CONTROLS ====================
             androidx.compose.animation.AnimatedVisibility(
-                visible = showControls && errMsg == null && activeDragAxis == MxDragAxis.NONE,
+                visible = !isInPipMode && showControls && errMsg == null && activeDragAxis == MxDragAxis.NONE,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -648,7 +693,7 @@ fun VideoWatchScreen(
                             )
                         )
                 ) {
-                    // TOP CRYSTAL BAR
+                    // TOP BAR
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -687,9 +732,9 @@ fun VideoWatchScreen(
                                     )
                                     if (isLandscape) {
                                         Text(
-                                            text = "${video.channel} · ${state.selectedQualityLabel}",
+                                            text = video.channel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFE2E8F0),
+                                            color = Color(0xFFCBD5E1),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -698,12 +743,11 @@ fun VideoWatchScreen(
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (!isLocked) {
-                                // Quality Crystal Pill
+                        if (!isLocked) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 if (qualities.isNotEmpty()) {
                                     MxHudCrystalPill(
                                         text = state.selectedQualityLabel,
@@ -712,253 +756,209 @@ fun VideoWatchScreen(
                                         modifier = Modifier.testTag("player_quality_btn")
                                     )
                                 }
-
-                                // Speed Crystal Pill
                                 MxHudCrystalPill(
-                                    text = "${playback.playbackSpeed}x",
-                                    highlighted = playback.playbackSpeed != 1.0f,
-                                    onClick = {
-                                        val nextIdx = (SPEED_CYCLE.indexOfFirst { it == playback.playbackSpeed } + 1) % SPEED_CYCLE.size
-                                        onChangeSpeed(SPEED_CYCLE[nextIdx])
-                                    }
+                                    text = if (state.mediaPrefs.sponsorBlock) "SB On" else "SB Off",
+                                    highlighted = state.mediaPrefs.sponsorBlock,
+                                    onClick = onToggleSponsorBlock,
+                                    icon = Icons.Filled.Shield
                                 )
-
-                                // Aspect Ratio Pill
-                                MxHudCrystalPill(
-                                    text = aspectLabel,
-                                    highlighted = state.mediaPrefs.aspectMode != "fit",
-                                    onClick = {
-                                        val nextIdx = (ASPECT_CYCLE.indexOf(state.mediaPrefs.aspectMode) + 1) % ASPECT_CYCLE.size
-                                        onChangeAspect(ASPECT_CYCLE[nextIdx])
-                                    }
-                                )
-
-                                if (isLandscape) {
-                                    // Landscape Up Next Drawer Button
-                                    if (state.relatedVideos.isNotEmpty()) {
-                                        IconButton(onClick = { showLandscapeUpNext = !showLandscapeUpNext }) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.QueueMusic,
-                                                contentDescription = "Up Next",
-                                                tint = if (showLandscapeUpNext) theme.accentPrimary else Color.White,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                    }
-                                    // Sleep Timer in landscape
+                                IconButton(
+                                    onClick = { onSwitchToAudio(video) },
+                                    modifier = Modifier.testTag("player_audio_mode_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Headphones,
+                                        contentDescription = "Audio Mode",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (isLandscape && state.relatedVideos.isNotEmpty()) {
                                     IconButton(
-                                        onClick = {
-                                            sleepIdx = (sleepIdx + 1) % SLEEP_CYCLE.size
-                                            onCycleSleepTimer(SLEEP_CYCLE[sleepIdx])
-                                        }
+                                        onClick = { showLandscapeUpNext = !showLandscapeUpNext },
+                                        modifier = Modifier.testTag("player_landscape_up_next_btn")
                                     ) {
                                         Icon(
-                                            Icons.Filled.Timer,
-                                            contentDescription = "Sleep timer",
-                                            tint = if (state.playerSleepRemainingSec > 0) theme.accentPrimary else Color.White,
+                                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = "Up Next list",
+                                            tint = Color.White,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
-                            }
-
-                            // Screen Lock Button
-                            IconButton(onClick = { isLocked = !isLocked }) {
-                                Icon(
-                                    imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                                    contentDescription = if (isLocked) "Unlock controls" else "Lock controls",
-                                    tint = if (isLocked) Color(0xFFFBBF24) else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            if (!isLocked && !isLandscape) {
-                                IconButton(onClick = onClose, modifier = Modifier.testTag("player_close_btn")) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Close player", tint = Color.White, modifier = Modifier.size(20.dp))
+                                if (!isLandscape) {
+                                    IconButton(
+                                        onClick = onClose,
+                                        modifier = Modifier.testTag("player_close_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Close player", tint = Color.White)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // CENTER CRYSTAL TRANSPORT CONTROLS
+                    // CENTER TRANSPORT ROW
                     if (!isLocked) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 40.dp else 24.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 34.dp else 18.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                onClick = {
-                                    onSeekRelative(-10_000L)
-                                    quickHudBadge = "-10s"
-                                },
-                                shape = CircleShape,
-                                color = Color.Transparent,
-                                border = BorderStroke(1.dp, Color(0x66FFFFFF)),
-                                modifier = Modifier.size(if (isLandscape) 54.dp else 46.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(CrystalDarkHudSheenBrush),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Filled.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
+                            IconButton(onClick = { onSeekRelative(-10_000L) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isLandscape) 36.dp else 30.dp)
+                                )
                             }
 
                             Surface(
                                 onClick = onTogglePlay,
                                 shape = CircleShape,
                                 color = Color.Transparent,
+                                shadowElevation = 10.dp,
                                 border = BorderStroke(1.6.dp, RainbowCrystalRimBrush),
                                 modifier = Modifier
-                                    .size(if (isLandscape) 68.dp else 58.dp)
+                                    .size(if (isLandscape) 66.dp else 58.dp)
                                     .testTag("player_play_pause_btn")
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color(0x55FFFFFF), Color(0x28FFFFFF))
-                                            )
-                                        ),
+                                        .background(glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary))
+                                        .glossyCrystalPolishOverlay(isSelected = true, isCircle = true),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                         contentDescription = if (playback.isPlaying) "Pause" else "Play",
                                         tint = Color.White,
-                                        modifier = Modifier.size(if (isLandscape) 38.dp else 32.dp)
+                                        modifier = Modifier.size(if (isLandscape) 34.dp else 30.dp)
                                     )
                                 }
                             }
 
-                            Surface(
-                                onClick = {
-                                    onSeekRelative(10_000L)
-                                    quickHudBadge = "+10s"
-                                },
-                                shape = CircleShape,
-                                color = Color.Transparent,
-                                border = BorderStroke(1.dp, Color(0x66FFFFFF)),
-                                modifier = Modifier.size(if (isLandscape) 54.dp else 46.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(CrystalDarkHudSheenBrush),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Filled.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
+                            IconButton(onClick = { onSeekRelative(10_000L) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isLandscape) 36.dp else 30.dp)
+                                )
                             }
                         }
+                    }
 
-                        // BOTTOM PRECISION SCRUBBER & LANDSCAPE FULLSCREEN BAR
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.BottomCenter)
-                                .padding(
-                                    horizontal = if (isLandscape) 22.dp else 12.dp,
-                                    vertical = if (isLandscape) 12.dp else 4.dp
-                                )
-                        ) {
+                    // BOTTOM CONTROLS ROW (Seekbar + Speed + Aspect + Lock + Sleep + Fullscreen)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                horizontal = if (isLandscape) 20.dp else 10.dp,
+                                vertical = if (isLandscape) 12.dp else 6.dp
+                            )
+                    ) {
+                        if (!isLocked) {
+                            val totalMs = playback.durationMs.coerceAtLeast(1L)
+                            val sliderVal = (playback.currentPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                            Slider(
+                                value = sliderVal,
+                                onValueChange = { frac -> onSeekTo((frac * totalMs).toLong()) },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = theme.accentPrimary,
+                                    inactiveTrackColor = Color(0x55FFFFFF)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "${formatTimecode(playback.currentPositionMs / 1000L)} / ${formatTimecode(playback.durationMs / 1000L)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (video.isLive) "LIVE" else "${formatTimecode(playback.currentPositionMs / 1000L)} / ${formatTimecode(totalMs / 1000L)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (video.isLive) Color(0xFFFDA4AF) else Color.White
+                                    )
+                                    MxHudCrystalPill(
+                                        text = "${state.mediaPrefs.playbackSpeed}x",
+                                        highlighted = false,
+                                        onClick = {
+                                            val curIdx = SPEED_CYCLE.indexOfFirst { abs(it - state.mediaPrefs.playbackSpeed) < 0.05f }
+                                            onChangeSpeed(SPEED_CYCLE[(curIdx + 1) % SPEED_CYCLE.size])
+                                        }
+                                    )
+                                    MxHudCrystalPill(
+                                        text = aspectLabel,
+                                        highlighted = false,
+                                        onClick = {
+                                            val curIdx = ASPECT_CYCLE.indexOf(state.mediaPrefs.aspectMode)
+                                            onChangeAspect(ASPECT_CYCLE[(curIdx + 1) % ASPECT_CYCLE.size])
+                                        }
+                                    )
+                                }
 
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (state.playerSleepRemainingSec > 0) {
-                                        Text(
-                                            text = "Sleep ${formatTimecode(state.playerSleepRemainingSec.toLong())}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFFBBF24)
-                                        )
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.clickable { onToggleSponsorBlock() }
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Shield,
-                                            contentDescription = "SponsorBlock",
-                                            tint = if (state.mediaPrefs.sponsorBlock) Color(0xFF34D399) else Color(0xFF94A3B8),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(Modifier.width(3.dp))
-                                        Text(
-                                            text = if (state.mediaPrefs.sponsorBlock) "SB" else "Off",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White
-                                        )
-                                    }
-
-                                    if (isLandscape) {
-                                        Icon(
-                                            Icons.Filled.Headphones,
-                                            contentDescription = "Audio mode",
-                                            tint = Color.White,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clickable {
-                                                    exitLandscapeToPortrait()
-                                                    onSwitchToAudio(video)
-                                                }
-                                        )
-                                    }
-
-                                    Icon(
-                                        Icons.Filled.SkipNext,
-                                        contentDescription = "Next video",
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clickable { onPlayNext() }
+                                    val sleepActive = state.playerSleepRemainingSec > 0
+                                    MxHudCrystalPill(
+                                        text = if (sleepActive) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
+                                        highlighted = sleepActive,
+                                        icon = Icons.Filled.Timer,
+                                        onClick = {
+                                            val currentMin = (state.playerSleepRemainingSec + 59) / 60
+                                            val nextMin = when {
+                                                state.playerSleepRemainingSec <= 0 -> 15
+                                                currentMin <= 15 -> 30
+                                                currentMin <= 30 -> 60
+                                                else -> 0
+                                            }
+                                            onCycleSleepTimer(nextMin)
+                                        }
                                     )
-
-                                    // Fullscreen / Rotate Crystal Toggle
+                                    IconButton(
+                                        onClick = { isLocked = true },
+                                        modifier = Modifier.testTag("player_lock_btn")
+                                    ) {
+                                        Icon(Icons.Filled.LockOpen, contentDescription = "Lock screen", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
                                     IconButton(
                                         onClick = { toggleLandscapeOrientation() },
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .testTag("player_fullscreen_btn")
+                                        modifier = Modifier.testTag("player_fullscreen_btn")
                                     ) {
                                         Icon(
                                             imageVector = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                            contentDescription = if (isLandscape) "Exit landscape" else "Fullscreen landscape",
+                                            contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
                                             tint = Color.White,
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
                             }
-
-                            if (playback.durationMs > 0L) {
-                                Slider(
-                                    value = playback.currentPositionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
-                                    onValueChange = { onSeekTo(it.toLong()) },
-                                    valueRange = 0f..playback.durationMs.toFloat(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = Color(0xFFE11D48),
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                                    ),
-                                    modifier = Modifier.height(24.dp)
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                MxHudCrystalPill(
+                                    text = "Unlock",
+                                    highlighted = true,
+                                    icon = Icons.Filled.Lock,
+                                    onClick = { isLocked = false },
+                                    modifier = Modifier.testTag("player_unlock_btn")
                                 )
                             }
                         }
@@ -966,54 +966,51 @@ fun VideoWatchScreen(
                 }
             }
 
-            // Crystal Quality Selector Overlay inside Player
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showQualityMenu && qualities.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = if (isLandscape) 58.dp else 48.dp, end = 14.dp)
-            ) {
+            // Quality Selector Popup
+            if (showQualityMenu && qualities.isNotEmpty() && !isInPipMode) {
                 Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 56.dp, end = 16.dp),
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xEB0F172A),
+                    color = Color(0xEE0F172A),
                     border = BorderStroke(1.2.dp, RainbowCrystalRimBrush)
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "Stream Quality",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFE2E8F0),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF94A3B8),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                         qualities.forEach { opt ->
-                            val isSelected = opt.label == state.selectedQualityLabel
+                            val selected = opt.label == state.selectedQualityLabel
                             Surface(
                                 onClick = {
                                     showQualityMenu = false
                                     onSelectQuality(opt)
                                 },
-                                shape = CircleShape,
-                                color = if (isSelected) Color(0xFFE11D48) else Color(0x26FFFFFF)
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) theme.accentPrimary.copy(alpha = 0.30f) else Color.Transparent
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier
+                                        .width(140.dp)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = opt.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         color = Color.White
                                     )
-                                    if (isSelected) {
-                                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    if (selected) {
+                                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -1022,21 +1019,19 @@ fun VideoWatchScreen(
                 }
             }
 
-            // Landscape Slide-In Crystal "Up Next" Drawer (browse while staying in horizontal cinema!)
+            // Landscape Slide-In Up Next Drawer
             androidx.compose.animation.AnimatedVisibility(
-                visible = isLandscape && showLandscapeUpNext && state.relatedVideos.isNotEmpty(),
+                visible = isLandscape && showLandscapeUpNext && !isInPipMode,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(310.dp)
-                    .padding(12.dp)
+                    .width(300.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color(0xE60F172A),
-                    border = BorderStroke(1.2.dp, RainbowCrystalRimBrush)
+                    color = Color(0xEB0F172A),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF))
                 ) {
                     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                         Row(
@@ -1044,64 +1039,38 @@ fun VideoWatchScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Up Next",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            IconButton(
-                                onClick = { showLandscapeUpNext = false },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close up next", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text("Up Next", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                            IconButton(onClick = { showLandscapeUpNext = false }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Close up next", tint = Color.White)
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            items(state.relatedVideos, key = { it.id }) { related ->
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.relatedVideos, key = { it.id }) { rel ->
                                 Surface(
                                     onClick = {
                                         showLandscapeUpNext = false
-                                        onSelectVideo(related)
+                                        onSelectVideo(rel)
                                     },
                                     shape = RoundedCornerShape(14.dp),
-                                    color = Color(0x1FFFFFFF),
-                                    border = BorderStroke(0.8.dp, Color(0x40FFFFFF))
+                                    color = Color(0x1EFFFFFF)
                                 ) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         AsyncImage(
-                                            model = related.thumbnail,
-                                            contentDescription = related.title,
+                                            model = rel.thumbnail,
+                                            contentDescription = rel.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
-                                                .size(width = 84.dp, height = 50.dp)
+                                                .size(width = 92.dp, height = 54.dp)
                                                 .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.Black)
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = related.title,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = Color.White,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = related.channel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFFCBD5E1),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Text(rel.title, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(rel.channel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), maxLines = 1)
                                         }
                                     }
                                 }
@@ -1112,120 +1081,48 @@ fun VideoWatchScreen(
             }
         }
 
-        // ==================== PORTRAIT BELOW-PLAYER FEED (ZERO LIKE/DISLIKE, PURE ROUND RED SUBSCRIBE) ====================
+        // ==================== PORTRAIT DETAILS + CHAPTERS + UP NEXT ====================
         if (!isLandscape) {
+            val inQueue = state.savedQueue.any { it.id == video.id }
+            val queueIds = remember(state.savedQueue) { state.savedQueue.map { it.id }.toSet() }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "video_meta") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = video.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = theme.textPrimary
-                        )
-
-                        Text(
-                            text = "${video.views} · ${video.publishedAt} · Swipe left brightness · right volume · drag seek",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.textSecondary
-                        )
-
-                        // Clean Crystal Channel Card + ONLY ONE Pure Round RED Subscribe Button
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color.Transparent,
-                            shadowElevation = 3.dp,
-                            border = BorderStroke(1.2.dp, Color(0xE6FFFFFF))
+                item(key = "video_header") {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color.Transparent,
+                        shadowElevation = if (theme.isDark) 6.dp else 4.dp,
+                        border = BorderStroke(1.2.dp, crystalCardBorderBrush(theme))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(crystalGlassSheenBrush(theme))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Text(
+                                text = video.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.textPrimary
+                            )
+                            Text(
+                                text = "${video.channel} · ${video.views} · ${video.publishedAt}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.textSecondary
+                            )
+
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(CrystalGlassSheenBrush)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(video.channelAccentHex))
-                                            .border(1.3.dp, Color.White, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (!video.channelAvatar.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = video.channelAvatar,
-                                                contentDescription = video.channel,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Text(video.channelInitials, color = Color.White, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    Text(
-                                        text = video.channel,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                RedRoundSubscribeButton(
-                                    isSubscribed = isSubscribed,
-                                    onClick = onToggleSubscribe,
-                                    modifier = Modifier.testTag("subscribe_channel_btn")
-                                )
-                            }
-                        }
-
-                        // Minimal Crystal-Polished Utility Pills (NO Like/Dislike, NO YouTube links)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item {
-                                CrystalPill(
-                                    label = "Fullscreen",
-                                    selected = false,
-                                    onClick = { toggleLandscapeOrientation() },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.Fullscreen, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(16.dp))
-                                    }
-                                )
-                            }
-                            if (qualities.isNotEmpty()) {
-                                item {
-                                    CrystalPill(
-                                        label = state.selectedQualityLabel,
-                                        selected = showQualityMenu,
-                                        onClick = {
-                                            showControls = true
-                                            showQualityMenu = !showQualityMenu
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Filled.HighQuality,
-                                                contentDescription = null,
-                                                tint = if (showQualityMenu) Color.White else theme.accentPrimary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                            item {
                                 CrystalPill(
                                     label = if (inQueue) stringResource(R.string.action_queue_saved) else stringResource(R.string.action_queue_add),
                                     selected = inQueue,
@@ -1234,79 +1131,53 @@ fun VideoWatchScreen(
                                         Icon(
                                             imageVector = if (inQueue) Icons.Filled.Check else Icons.AutoMirrored.Filled.PlaylistAdd,
                                             contentDescription = null,
-                                            tint = if (inQueue) Color.White else theme.textPrimary,
+                                            tint = if (inQueue) Color.White else theme.accentPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 )
-                            }
-                            item {
                                 CrystalPill(
                                     label = stringResource(R.string.action_listen_audio),
                                     selected = false,
                                     onClick = { onSwitchToAudio(video) },
                                     leadingIcon = {
-                                        Icon(Icons.Filled.Headphones, contentDescription = null, tint = theme.accentPrimary, modifier = Modifier.size(16.dp))
-                                    }
-                                )
-                            }
-                            item {
-                                val speedChanged = playback.playbackSpeed != 1.0f
-                                CrystalPill(
-                                    label = "${playback.playbackSpeed}x",
-                                    selected = speedChanged,
-                                    onClick = {
-                                        val nextIdx = (SPEED_CYCLE.indexOfFirst { it == playback.playbackSpeed } + 1) % SPEED_CYCLE.size
-                                        onChangeSpeed(SPEED_CYCLE[nextIdx])
-                                    },
-                                    leadingIcon = {
                                         Icon(
-                                            Icons.Filled.Speed,
+                                            imageVector = Icons.Filled.Headphones,
                                             contentDescription = null,
-                                            tint = if (speedChanged) Color.White else theme.textPrimary,
+                                            tint = theme.accentPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 )
-                            }
-                            item {
-                                val aspectChanged = state.mediaPrefs.aspectMode != "fit"
                                 CrystalPill(
-                                    label = aspectLabel,
-                                    selected = aspectChanged,
-                                    onClick = {
-                                        val nextIdx = (ASPECT_CYCLE.indexOf(state.mediaPrefs.aspectMode) + 1) % ASPECT_CYCLE.size
-                                        onChangeAspect(ASPECT_CYCLE[nextIdx])
-                                    },
+                                    label = "Hide Channel",
+                                    selected = false,
+                                    onClick = { onBlockChannel(video.channel) },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Filled.AspectRatio,
+                                            imageVector = Icons.Filled.VisibilityOff,
                                             contentDescription = null,
-                                            tint = if (aspectChanged) Color.White else theme.textPrimary,
+                                            tint = theme.textSecondary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 )
                             }
                         }
+                    }
+                }
 
-                        // Chapters Strip
-                        if (state.chapters.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Chapters (${state.chapters.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = theme.textPrimary
-                                )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(state.chapters, key = { it.startSec }) { ch ->
-                                        CrystalPill(
-                                            label = "${ch.timeLabel} · ${ch.title.take(26)}",
-                                            selected = false,
-                                            onClick = { onSeekTo(ch.startSec * 1000L) }
-                                        )
-                                    }
+                if (state.chapters.isNotEmpty()) {
+                    item(key = "video_chapters") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Chapters", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = theme.textPrimary)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(state.chapters, key = { "${it.startSec}_${it.title}" }) { ch ->
+                                    CrystalPill(
+                                        label = "${ch.timeLabel} · ${ch.title}",
+                                        selected = false,
+                                        onClick = { onSeekTo(ch.startSec * 1000L) }
+                                    )
                                 }
                             }
                         }
@@ -1315,64 +1186,19 @@ fun VideoWatchScreen(
 
                 if (state.relatedVideos.isNotEmpty()) {
                     item(key = "up_next_header") {
-                        Text(
-                            text = "Up Next",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = theme.textPrimary
-                        )
+                        Text("Up Next", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = theme.textPrimary)
                     }
-
-                    items(state.relatedVideos, key = { it.id }) { related ->
+                    items(state.relatedVideos, key = { it.id }) { rel ->
                         VideoFeedCard(
-                            video = related,
-                            progress = state.watchProgress[related.id],
-                            inQueue = state.savedQueue.any { it.id == related.id },
-                            onPlay = { onSelectVideo(related) },
-                            onToggleQueue = { onToggleQueue(related) }
+                            video = rel,
+                            progress = state.watchProgress[rel.id],
+                            inQueue = rel.id in queueIds,
+                            onPlay = { onSelectVideo(rel) },
+                            onToggleQueue = { onToggleQueue(rel) }
                         )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MxHudCrystalPill(
-    text: String,
-    highlighted: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val theme = LocalGlobalTheme.current
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = Color.Transparent,
-        border = BorderStroke(1.3.dp, if (highlighted) Color(0xF5FFFFFF) else Color(0xAAFFFFFF)),
-        modifier = modifier
-    ) {
-        Box(
-            modifier = Modifier
-                .background(
-                    if (highlighted) {
-                        glossyJewelBaseBrush(theme.accentPrimary, theme.accentSecondary)
-                    } else {
-                        CrystalDarkHudSheenBrush
-                    }
-                )
-                .glossyCrystalPolishOverlay(isSelected = true, isCircle = false)
-                .padding(horizontal = 11.dp, vertical = 5.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = text,
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
         }
     }
 }
@@ -1384,38 +1210,69 @@ private fun MxVerticalMeterHud(
     label: String
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xCC0F172A),
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xD90F172A),
         border = BorderStroke(1.2.dp, RainbowCrystalRimBrush)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             Box(
                 modifier = Modifier
-                    .width(6.dp)
-                    .height(84.dp)
+                    .width(8.dp)
+                    .height(100.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.BottomCenter
+                    .background(Color(0x44FFFFFF))
             ) {
                 Box(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .fillMaxHeight(value.coerceIn(0.05f, 1f))
+                        .fillMaxHeight(value.coerceIn(0f, 1f))
                         .clip(CircleShape)
                         .background(RainbowCrystalRimBrush)
                 )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun MxHudCrystalPill(
+    text: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    val theme = LocalGlobalTheme.current
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (highlighted) theme.accentPrimary.copy(alpha = 0.85f) else Color(0x880F172A),
+            border = BorderStroke(1.dp, Color(0x80FFFFFF))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (icon != null) {
+                    Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                }
+                Text(text = text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White)
+            }
         }
     }
 }

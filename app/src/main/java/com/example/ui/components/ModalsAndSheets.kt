@@ -4,10 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,30 +33,35 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,8 +81,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.PrivateDnsInspector
+import com.example.data.PrivateDnsMode
+import com.example.model.AcousticPresets
 import com.example.model.MediaCatalog
 import com.example.model.MediaPrefs
 import com.example.model.VideoItem
@@ -85,6 +98,7 @@ import com.example.ui.theme.GlobalAppTheme
 import com.example.ui.theme.GlobalThemeCatalog
 import com.example.ui.theme.LocalGlobalTheme
 import com.example.viewmodel.BananaPlayUiState
+import com.example.viewmodel.RootTab
 
 @Composable
 fun FloatingMiniPlayer(
@@ -100,22 +114,26 @@ fun FloatingMiniPlayer(
     val title: String
     val subtitle: String
     val thumbUrl: String?
+    val fallbackThumbUrl: String?
 
     when {
         state.activeVideo != null -> {
             title = state.activeVideo.title
-            subtitle = state.activeVideo.channel
-            thumbUrl = state.activeVideo.thumbnail
+            subtitle = playback.errorMessage ?: state.streamError ?: "Now Playing · ${state.activeVideo.channel}"
+            thumbUrl = normalizeSheetThumbUrl(state.activeVideo.thumbnail, state.activeVideo.fallbackThumbnail)
+            fallbackThumbUrl = state.activeVideo.fallbackThumbnail
         }
         state.activeMusicTrack != null -> {
             title = state.activeMusicTrack.title
-            subtitle = "Crystal Music · ${state.activeMusicTrack.channel}"
-            thumbUrl = state.activeMusicTrack.thumbnail
+            subtitle = playback.errorMessage ?: "Crystal Music · ${state.activeMusicTrack.channel}"
+            thumbUrl = normalizeSheetThumbUrl(state.activeMusicTrack.thumbnail, state.activeMusicTrack.fallbackThumbnail)
+            fallbackThumbUrl = state.activeMusicTrack.fallbackThumbnail
         }
         state.activeRadioStation != null -> {
             title = state.activeRadioStation.name
-            subtitle = "Live FM · ${state.activeRadioStation.frequency}"
+            subtitle = playback.errorMessage ?: "Live FM · ${state.activeRadioStation.frequency}"
             thumbUrl = null
+            fallbackThumbUrl = null
         }
         else -> return
     }
@@ -134,7 +152,7 @@ fun FloatingMiniPlayer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(CrystalGlassSheenBrush)
+                .background(crystalGlassSheenBrush(theme))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -147,10 +165,16 @@ fun FloatingMiniPlayer(
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbUrl != null) {
+                    var activeThumb by remember(thumbUrl) { mutableStateOf(thumbUrl) }
                     AsyncImage(
-                        model = thumbUrl,
+                        model = activeThumb,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
+                        onError = {
+                            if (fallbackThumbUrl != null && activeThumb != fallbackThumbUrl) {
+                                activeThumb = fallbackThumbUrl
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -178,7 +202,7 @@ fun FloatingMiniPlayer(
             IconButton(
                 onClick = onTogglePlay,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .testTag("mini_play_pause_btn")
             ) {
                 Icon(
@@ -189,7 +213,7 @@ fun FloatingMiniPlayer(
             }
 
             if (playback.mode != ActivePlaybackMode.NONE) {
-                IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = theme.textPrimary)
                 }
             }
@@ -197,7 +221,7 @@ fun FloatingMiniPlayer(
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("mini_close_btn")
             ) {
                 Icon(Icons.Filled.Close, contentDescription = "Close mini player", tint = theme.textSecondary)
@@ -206,136 +230,6 @@ fun FloatingMiniPlayer(
     }
 }
 
-@Composable
-fun SearchOverlayDialog(
-    recentSearches: List<String>,
-    suggestions: List<String>,
-    onQueryDraftChange: (String) -> Unit,
-    onSearch: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val theme = LocalGlobalTheme.current
-    var query by remember { mutableStateOf("") }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        BackHandler(onBack = onDismiss)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(26.dp),
-            color = Color(0xFCFFFFFF),
-            border = BorderStroke(1.2.dp, theme.glassBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Search Videos or Paste Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = theme.textPrimary)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close search", tint = theme.textPrimary)
-                    }
-                }
-
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        onQueryDraftChange(it)
-                    },
-                    placeholder = { Text(stringResource(R.string.search_placeholder)) },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
-                        if (query.isNotBlank()) onSearch(query)
-                    }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search_dialog_input")
-                )
-
-                if (suggestions.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        suggestions.take(6).forEach { suggestion ->
-                            Surface(
-                                onClick = { onSearch(suggestion) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = theme.glassBg
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Search,
-                                        contentDescription = null,
-                                        tint = theme.accentPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = suggestion,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = theme.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                GlossyCrystalActionButton(
-                    onClick = { if (query.isNotBlank()) onSearch(query) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search_submit_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = stringResource(R.string.action_search),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (recentSearches.isNotEmpty()) {
-                    Text("Recent Searches", style = MaterialTheme.typography.labelLarge, color = theme.textSecondary)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(recentSearches, key = { it }) { item ->
-                            CrystalPill(
-                                label = item,
-                                selected = false,
-                                onClick = { onSearch(item) },
-                                leadingIcon = { Icon(Icons.Filled.History, contentDescription = null, tint = theme.textSecondary, modifier = Modifier.size(14.dp)) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun ThemeStudioDialog(
@@ -362,7 +256,7 @@ fun ThemeStudioDialog(
                 .fillMaxHeight(0.84f)
                 .padding(14.dp),
             shape = RoundedCornerShape(28.dp),
-            color = Color(0xFCFFFFFF),
+            color = theme.sheetContainerColor,
             border = BorderStroke(1.2.dp, theme.glassBorder)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -374,7 +268,7 @@ fun ThemeStudioDialog(
                     Column {
                         Text("Theme Studio", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
                         Text(
-                            "${GlobalThemeCatalog.THEMES.size} Prismatic Crystal Glass Themes",
+                            "${GlobalThemeCatalog.THEMES.size} Light & Dark Crystal Glass Themes",
                             style = MaterialTheme.typography.bodySmall,
                             color = theme.textSecondary
                         )
@@ -465,28 +359,70 @@ fun ThemeStudioDialog(
 @Composable
 fun YouSettingsSheet(
     state: BananaPlayUiState,
+    onSearchQueryDraft: (String) -> Unit,
+    onSearchVideos: (String) -> Unit,
+    onSelectHomeCategory: (String) -> Unit,
+    onSelectLiveTopic: (String) -> Unit,
+    onSelectMusicPlatform: (String) -> Unit,
+    onSelectMusicMood: (String) -> Unit,
+    onSearchMusic: (String) -> Unit,
+    onSelectRadioCategory: (String) -> Unit,
+    onSearchRadio: (String) -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
     onRemoveQueue: (VideoItem) -> Unit,
     onClearQueue: () -> Unit,
     onClearHistory: () -> Unit,
+    onRefreshPersonalizedFeed: () -> Unit,
     onUpdatePrefs: ((MediaPrefs) -> MediaPrefs) -> Unit,
+    onSelectAcousticPreset: (String) -> Unit,
     onTogglePinnedTopic: (String) -> Unit,
+    onResetAlgorithm: () -> Unit,
+    onClearRecentSearches: () -> Unit,
     onUnblockChannel: (String) -> Unit,
     onSelectTheme: (GlobalAppTheme) -> Unit,
     onOpenThemeStudio: () -> Unit,
-    onSwitchGoogleAccount: () -> Unit,
-    onSignOut: () -> Unit,
     onShowToast: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val theme = LocalGlobalTheme.current
     val context = LocalContext.current
-    val tabs = remember { listOf("Themes", "Prefs", "Queue", "History", "Algorithm", "Private DNS") }
-    var selectedTab by remember { mutableStateOf("Themes") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val tabs = remember { listOf("Browse", "Settings", "Algorithm", "Themes", "Queue", "History", "Private DNS") }
+    var selectedTab by remember { mutableStateOf("Browse") }
+    var searchTarget by remember(state.selectedTab) {
+        mutableStateOf(
+            when (state.selectedTab) {
+                RootTab.MUSIC -> "Music"
+                RootTab.RADIO -> "Radio"
+                else -> "Videos"
+            }
+        )
+    }
+    var searchDraft by remember(searchTarget) {
+        mutableStateOf(
+            when (searchTarget) {
+                "Music" -> state.musicSearchQuery
+                "Radio" -> state.radioSearchQuery
+                else -> state.homeSearchQuery
+            }
+        )
+    }
     var selectedThemeFamily by remember { mutableStateOf("All") }
+    var dnsStatus by remember(context) { mutableStateOf(PrivateDnsInspector.inspect(context)) }
+    var copiedDnsId by remember { mutableStateOf<String?>(null) }
     val filteredThemes = remember(selectedThemeFamily) {
         if (selectedThemeFamily == "All") GlobalThemeCatalog.THEMES
         else GlobalThemeCatalog.THEMES.filter { it.family == selectedThemeFamily }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                dnsStatus = PrivateDnsInspector.inspect(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Dialog(
@@ -500,7 +436,7 @@ fun YouSettingsSheet(
                 .fillMaxHeight(0.88f)
                 .padding(14.dp),
             shape = RoundedCornerShape(28.dp),
-            color = Color(0xFCFFFFFF),
+            color = theme.sheetContainerColor,
             border = BorderStroke(1.2.dp, theme.glassBorder)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -510,143 +446,62 @@ fun YouSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("You · Account & Themes", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
+                        Text("Menu & Settings", style = MaterialTheme.typography.titleLarge, color = theme.textPrimary)
                         Text(
-                            text = "${state.savedQueue.size} Queue · ${state.watchHistory.size} History · ${state.subscriptions.size} Subs",
+                            text = "${state.savedQueue.size} Queue · ${state.watchHistory.size} History",
                             style = MaterialTheme.typography.bodySmall,
                             color = theme.textSecondary
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close hub", tint = theme.textPrimary)
+                        Icon(Icons.Filled.Close, contentDescription = "Close menu", tint = theme.textPrimary)
                     }
                 }
 
-                // Signed-In Gmail Account Banner with Email Icon Badge
-                state.authUser?.let { user ->
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = theme.glassActiveBg,
-                        border = BorderStroke(1.2.dp, theme.glassActiveBorder)
+                // Local Guest Library & Quick Light/Dark Crystal Switch
+                Spacer(Modifier.height(10.dp))
+                val quickThemeTarget = if (theme.isDark) GlobalThemeCatalog.RAINBOW_CRYSTAL else GlobalThemeCatalog.OBSIDIAN_PRISM
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = theme.glassActiveBg,
+                    border = BorderStroke(1.2.dp, theme.glassActiveBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(modifier = Modifier.size(48.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(theme.accentPrimary.copy(alpha = 0.22f))
-                                            .border(1.4.dp, Color.White, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (!user.photoUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = user.photoUrl,
-                                                contentDescription = user.displayName,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Text(
-                                                text = (user.email.ifBlank { user.displayName }).take(1).uppercase(),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = theme.accentPrimary
-                                            )
-                                        }
-                                    }
-                                    // Signed-in Email badge on avatar
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFEA4335))
-                                            .border(1.2.dp, Color.White, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Email,
-                                            contentDescription = "Signed in email",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = user.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Email,
-                                            contentDescription = null,
-                                            tint = Color(0xFFEA4335),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = user.email.ifBlank { "Google Account Signed In" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = theme.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (state.isCloudSynced) Color(0x2E10B981) else theme.glassBg
-                                ) {
-                                    Text(
-                                        text = if (state.isCloudSynced) "Synced" else "Signed In",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (state.isCloudSynced) Color(0xFF10B981) else theme.accentPrimary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CrystalPill(
-                                    label = stringResource(R.string.action_switch_account),
-                                    selected = false,
-                                    onClick = {
-                                        onDismiss()
-                                        onSwitchGoogleAccount()
-                                    },
-                                    modifier = Modifier.testTag("switch_google_account_btn")
-                                )
-                                CrystalPill(
-                                    label = stringResource(R.string.action_sign_out),
-                                    selected = false,
-                                    onClick = {
-                                        onDismiss()
-                                        onSignOut()
-                                    },
-                                    modifier = Modifier.testTag("sign_out_btn")
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.textPrimary
+                            )
+                            Text(
+                                text = "Local Guest Library · ${state.watchHistory.size} watched · ${state.savedQueue.size} queued",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                        CrystalPill(
+                            label = if (theme.isDark) "Light" else "Dark",
+                            selected = theme.isDark,
+                            onClick = { onSelectTheme(quickThemeTarget) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (theme.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                    contentDescription = if (theme.isDark) "Switch to light theme" else "Switch to dark theme",
+                                    tint = if (theme.isDark) Color.White else theme.accentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("menu_quick_theme_toggle")
+                        )
                     }
                 }
 
@@ -671,6 +526,374 @@ fun YouSettingsSheet(
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     when (selectedTab) {
+                        "Browse" -> {
+                            item {
+                                fun submitUnifiedSearch(q: String) {
+                                    val clean = q.trim()
+                                    when (searchTarget) {
+                                        "Music" -> {
+                                            onSearchMusic(clean)
+                                            onDismiss()
+                                        }
+                                        "Radio" -> {
+                                            onSearchRadio(clean)
+                                            onDismiss()
+                                        }
+                                        else -> if (clean.isNotEmpty()) {
+                                            onSearchVideos(clean)
+                                            onDismiss()
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = theme.glassActiveBg,
+                                    border = BorderStroke(1.2.dp, theme.glassActiveBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Search Videos, Music & Radio",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("Videos", "Music", "Radio").forEach { mode ->
+                                                CrystalPill(
+                                                    label = mode,
+                                                    selected = searchTarget == mode,
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = {
+                                                        searchTarget = mode
+                                                        if (mode != "Videos") {
+                                                            onSearchQueryDraft("")
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("menu_search_target_${mode.lowercase()}")
+                                                )
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = searchDraft,
+                                            onValueChange = {
+                                                searchDraft = it
+                                                if (searchTarget == "Videos") {
+                                                    onSearchQueryDraft(it)
+                                                }
+                                            },
+                                            placeholder = {
+                                                Text(
+                                                    text = when (searchTarget) {
+                                                        "Music" -> stringResource(R.string.music_search_placeholder)
+                                                        "Radio" -> stringResource(R.string.radio_search_placeholder)
+                                                        else -> stringResource(R.string.search_placeholder)
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                            trailingIcon = {
+                                                if (searchDraft.isNotBlank()) {
+                                                    IconButton(onClick = {
+                                                        searchDraft = ""
+                                                        if (searchTarget == "Videos") onSearchQueryDraft("")
+                                                    }) {
+                                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_clear))
+                                                    }
+                                                }
+                                            },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedTextColor = theme.textPrimary,
+                                                unfocusedTextColor = theme.textPrimary,
+                                                focusedPlaceholderColor = theme.textSecondary,
+                                                unfocusedPlaceholderColor = theme.textSecondary,
+                                                focusedBorderColor = theme.accentPrimary,
+                                                unfocusedBorderColor = theme.glassBorder,
+                                                focusedLeadingIconColor = theme.accentPrimary,
+                                                unfocusedLeadingIconColor = theme.textSecondary,
+                                                focusedTrailingIconColor = theme.textPrimary,
+                                                unfocusedTrailingIconColor = theme.textSecondary
+                                            ),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = { submitUnifiedSearch(searchDraft) }),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("menu_unified_search_input")
+                                        )
+
+                                        if (searchTarget == "Videos" && searchDraft.trim().length >= 2 && state.searchSuggestions.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                state.searchSuggestions.take(5).forEach { suggestion ->
+                                                    Surface(
+                                                        onClick = { submitUnifiedSearch(suggestion) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = theme.glassBg
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Filled.Search,
+                                                                contentDescription = null,
+                                                                tint = theme.accentPrimary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Text(
+                                                                text = suggestion,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                color = theme.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        GlossyCrystalActionButton(
+                                            onClick = { submitUnifiedSearch(searchDraft) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("menu_search_submit_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Search,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.size(8.dp))
+                                            Text(
+                                                text = "Search $searchTarget",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
+                                        val hasActiveFilters = when (searchTarget) {
+                                            "Music" -> state.musicSearchQuery.isNotBlank()
+                                            "Radio" -> state.radioSearchQuery.isNotBlank()
+                                            else -> state.homeSearchQuery.isNotBlank() || state.selectedCategory != "For You"
+                                        }
+                                        if (hasActiveFilters) {
+                                            CrystalPill(
+                                                label = "Reset Active Filters",
+                                                selected = false,
+                                                onClick = {
+                                                    searchDraft = ""
+                                                    onSearchQueryDraft("")
+                                                    when (searchTarget) {
+                                                        "Music" -> onSearchMusic("")
+                                                        "Radio" -> onSearchRadio("")
+                                                        else -> onSelectHomeCategory("For You")
+                                                    }
+                                                    onDismiss()
+                                                },
+                                                modifier = Modifier.testTag("menu_reset_filters_btn")
+                                            )
+                                        }
+
+                                        if (searchTarget == "Videos" && state.recentSearches.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Recent Searches", style = MaterialTheme.typography.labelMedium, color = theme.textSecondary)
+                                                CrystalPill(
+                                                    label = "Clear",
+                                                    selected = false,
+                                                    onClick = onClearRecentSearches,
+                                                    modifier = Modifier.testTag("clear_recent_searches_btn")
+                                                )
+                                            }
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(state.recentSearches.take(10), key = { it }) { item ->
+                                                    CrystalPill(
+                                                        label = item,
+                                                        selected = false,
+                                                        onClick = { submitUnifiedSearch(item) },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Filled.History,
+                                                                contentDescription = null,
+                                                                tint = theme.textSecondary,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Home Video Categories",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(MediaCatalog.VIDEO_CATEGORIES, key = { it }) { cat ->
+                                                CrystalPill(
+                                                    label = MediaCatalog.shortCategoryLabel(cat),
+                                                    selected = state.selectedCategory == cat && state.homeSearchQuery.isBlank(),
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = {
+                                                        onSelectHomeCategory(cat)
+                                                        onDismiss()
+                                                    },
+                                                    modifier = Modifier.testTag("menu_home_cat_${cat.lowercase().replace(" ", "_")}")
+                                                )
+                                            }
+                                        }
+                                        if (state.selectedCategory == "Live") {
+                                            Text(
+                                                text = "Live Topics",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = theme.textSecondary
+                                            )
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(MediaCatalog.LIVE_SUBTOPICS, key = { it }) { topic ->
+                                                    CrystalPill(
+                                                        label = topic,
+                                                        selected = state.selectedLiveTopic == topic,
+                                                        showDiamondsWhenSelected = true,
+                                                        onClick = {
+                                                            onSelectLiveTopic(topic)
+                                                            onDismiss()
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                val activeHub = MediaCatalog.MUSIC_PLATFORM_HUBS.firstOrNull {
+                                    it.id == state.selectedMusicPlatform
+                                } ?: MediaCatalog.MUSIC_PLATFORM_HUBS.first()
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Music & Audio Hubs",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(MediaCatalog.MUSIC_PLATFORM_HUBS, key = { it.id }) { hub ->
+                                                CrystalPill(
+                                                    label = hub.name,
+                                                    selected = state.selectedMusicPlatform == hub.id,
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = {
+                                                        onSelectMusicPlatform(hub.id)
+                                                        onDismiss()
+                                                    },
+                                                    modifier = Modifier.testTag("menu_music_hub_${hub.id}")
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${activeHub.name} Moods",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = theme.textSecondary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(activeHub.moods, key = { it }) { mood ->
+                                                CrystalPill(
+                                                    label = mood,
+                                                    selected = state.selectedMusicMood == mood && state.musicSearchQuery.isBlank(),
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = {
+                                                        onSelectMusicMood(mood)
+                                                        onDismiss()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Live Radio Stations",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(MediaCatalog.RADIO_CATEGORIES, key = { it }) { cat ->
+                                                CrystalPill(
+                                                    label = cat,
+                                                    selected = state.selectedRadioCategory == cat && state.radioSearchQuery.isBlank(),
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = {
+                                                        onSelectRadioCategory(cat)
+                                                        onDismiss()
+                                                    },
+                                                    modifier = Modifier.testTag("menu_radio_cat_${cat.lowercase().replace(" ", "_")}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         "Themes" -> {
                             item {
                                 Row(
@@ -795,8 +1018,9 @@ fun YouSettingsSheet(
                             }
                         }
 
-                        "Prefs" -> {
+                        "Settings" -> {
                             item {
+                                val toggleTarget = if (theme.isDark) GlobalThemeCatalog.RAINBOW_CRYSTAL else GlobalThemeCatalog.OBSIDIAN_PRISM
                                 Surface(
                                     onClick = { selectedTab = "Themes" },
                                     shape = RoundedCornerShape(16.dp),
@@ -808,22 +1032,44 @@ fun YouSettingsSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                             Text("Active Crystal Theme", style = MaterialTheme.typography.labelSmall, color = theme.accentPrimary)
-                                            Text(state.activeTheme.name, style = MaterialTheme.typography.titleMedium, color = theme.textPrimary)
+                                            Text(
+                                                text = state.activeTheme.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = theme.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        CrystalPill(
-                                            label = "Change",
-                                            selected = true,
-                                            onClick = { selectedTab = "Themes" }
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            CrystalPill(
+                                                label = if (theme.isDark) "Light" else "Dark",
+                                                selected = theme.isDark,
+                                                onClick = { onSelectTheme(toggleTarget) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (theme.isDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                                        contentDescription = null,
+                                                        tint = if (theme.isDark) Color.White else theme.accentPrimary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("settings_theme_mode_toggle")
+                                            )
+                                            CrystalPill(
+                                                label = "Themes",
+                                                selected = true,
+                                                onClick = { selectedTab = "Themes" }
+                                            )
+                                        }
                                     }
                                 }
                             }
                             item {
                                 PrefToggleRow(
                                     title = "SponsorBlock Auto-Skip",
-                                    subtitle = "Automatically skip sponsors, intros & self-promos",
+                                    subtitle = "Automatically skip sponsored segments and self-promotions",
                                     checked = state.mediaPrefs.sponsorBlock,
                                     onCheckedChange = { checked -> onUpdatePrefs { it.copy(sponsorBlock = checked) } }
                                 )
@@ -831,7 +1077,7 @@ fun YouSettingsSheet(
                             item {
                                 PrefToggleRow(
                                     title = "Autoplay Up Next",
-                                    subtitle = "Continue to related videos when playback ends",
+                                    subtitle = "Automatically play the next recommended video",
                                     checked = state.mediaPrefs.autoplayNext,
                                     onCheckedChange = { checked -> onUpdatePrefs { it.copy(autoplayNext = checked) } }
                                 )
@@ -839,10 +1085,142 @@ fun YouSettingsSheet(
                             item {
                                 PrefToggleRow(
                                     title = "Background Audio",
-                                    subtitle = "Keep audio running when minimizing or switching tabs",
+                                    subtitle = "Keep Video, Music & Radio running when backgrounded with media notification controls",
                                     checked = state.mediaPrefs.backgroundAudio,
                                     onCheckedChange = { checked -> onUpdatePrefs { it.copy(backgroundAudio = checked) } }
                                 )
+                            }
+                            item {
+                                val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Default Playback Speed", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(speeds, key = { it }) { spd ->
+                                                CrystalPill(
+                                                    label = "${spd}x",
+                                                    selected = kotlin.math.abs(state.mediaPrefs.playbackSpeed - spd) < 0.05f,
+                                                    onClick = { onUpdatePrefs { it.copy(playbackSpeed = spd) } }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                val aspects = remember { listOf("fit" to "Fit", "fill" to "Fill", "stretch" to "Stretch") }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Cinema Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(aspects, key = { it.first }) { (mode, label) ->
+                                                CrystalPill(
+                                                    label = label,
+                                                    selected = state.mediaPrefs.aspectMode == mode,
+                                                    onClick = { onUpdatePrefs { it.copy(aspectMode = mode) } }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                val qualities = remember { listOf("Auto", "1080p", "720p", "480p", "360p") }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Preferred Video Quality", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(qualities, key = { it }) { q ->
+                                                CrystalPill(
+                                                    label = q,
+                                                    selected = state.mediaPrefs.preferredQuality == q,
+                                                    onClick = { onUpdatePrefs { it.copy(preferredQuality = q) } }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassBg,
+                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.GraphicEq,
+                                                contentDescription = null,
+                                                tint = theme.accentPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text("Acoustic FX Preset", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(AcousticPresets.ALL, key = { it.id }) { preset ->
+                                                CrystalPill(
+                                                    label = preset.label,
+                                                    selected = state.acousticPresetId == preset.id,
+                                                    showDiamondsWhenSelected = true,
+                                                    onClick = { onSelectAcousticPreset(preset.id) },
+                                                    modifier = Modifier.testTag("settings_acoustic_${preset.id}")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = theme.glassActiveBg,
+                                    border = BorderStroke(1.dp, theme.glassActiveBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "100% Native ExoPlayer Cinema",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        Text(
+                                            text = "Zero WebView, zero browser redirects. Plays directly inside the app with MX swipe gestures, PiP, and SponsorBlock.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textSecondary
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -896,6 +1274,72 @@ fun YouSettingsSheet(
 
                         "Algorithm" -> {
                             item {
+                                val topChannels = state.channelWatchCounts.entries
+                                    .sortedByDescending { it.value }
+                                    .take(4)
+                                val topKeywords = state.keywordWatchCounts.entries
+                                    .sortedByDescending { it.value }
+                                    .take(6)
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = theme.glassActiveBg,
+                                    border = BorderStroke(1.2.dp, theme.glassActiveBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Smart Watch Algorithm",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = theme.textPrimary
+                                        )
+                                        Text(
+                                            text = "Your For You feed automatically boosts creators, topics, and videos matching what you watch most.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textSecondary
+                                        )
+                                        if (topChannels.isNotEmpty()) {
+                                            Text(
+                                                text = "Top Watched Creators: " + topChannels.joinToString(", ") { "${it.key} (${it.value}×)" },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = theme.accentPrimary
+                                            )
+                                        }
+                                        if (topKeywords.isNotEmpty()) {
+                                            Text(
+                                                text = "Learned Interests: " + topKeywords.joinToString(" · ") { it.key },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = theme.textSecondary
+                                            )
+                                        }
+                                        GlossyCrystalActionButton(
+                                            onClick = {
+                                                onDismiss()
+                                                onRefreshPersonalizedFeed()
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Refresh For You Feed Now",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (topChannels.isNotEmpty() || topKeywords.isNotEmpty() || state.pinnedTopics.isNotEmpty()) {
+                                            CrystalPill(
+                                                label = "Reset Algorithm",
+                                                selected = false,
+                                                onClick = onResetAlgorithm,
+                                                modifier = Modifier.testTag("reset_algorithm_btn")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item {
                                 Text("Pin Topics for Your For You Feed", style = MaterialTheme.typography.titleSmall, color = theme.textPrimary)
                             }
                             items(MediaCatalog.QUICK_INTEREST_TOPICS, key = { it }) { topic ->
@@ -904,10 +1348,11 @@ fun YouSettingsSheet(
                                     onClick = { onTogglePinnedTopic(topic) },
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (pinned) theme.glassActiveBg else theme.glassBg,
-                                    border = BorderStroke(1.dp, if (pinned) theme.glassActiveBorder else theme.glassBorder)
+                                    border = BorderStroke(1.dp, if (pinned) theme.glassActiveBorder else theme.glassBorder),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -936,17 +1381,131 @@ fun YouSettingsSheet(
 
                         "Private DNS" -> {
                             item {
-                                Text(
-                                    text = "Configure Android Private DNS (Settings → Network → Private DNS) for zero-battery system-wide ad & tracker filtering.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = theme.textSecondary
-                                )
+                                val badgeText = when (dnsStatus.mode) {
+                                    PrivateDnsMode.ACTIVE_CUSTOM -> "Active (DoT)"
+                                    PrivateDnsMode.AUTOMATIC -> "Automatic"
+                                    PrivateDnsMode.OFF -> "Off"
+                                    PrivateDnsMode.NO_NETWORK -> "Offline"
+                                    PrivateDnsMode.LEGACY_ANDROID -> "Android < 9"
+                                }
+                                val badgeBg = when (dnsStatus.mode) {
+                                    PrivateDnsMode.ACTIVE_CUSTOM -> Color(0x2E10B981)
+                                    PrivateDnsMode.AUTOMATIC -> Color(0x2E3B82F6)
+                                    else -> Color(0x24F43F5E)
+                                }
+                                val badgeFg = when (dnsStatus.mode) {
+                                    PrivateDnsMode.ACTIVE_CUSTOM -> if (theme.isDark) Color(0xFF34D399) else Color(0xFF047857)
+                                    PrivateDnsMode.AUTOMATIC -> if (theme.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+                                    else -> if (theme.isDark) Color(0xFFFDA4AF) else Color(0xFFBE123C)
+                                }
+                                val matchedPreset = dnsStatus.serverName?.let { activeHost ->
+                                    MediaCatalog.PRIVATE_DNS_PRESETS.firstOrNull {
+                                        activeHost.equals(it.hostname, ignoreCase = true)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = theme.glassActiveBg,
+                                    border = BorderStroke(1.2.dp, theme.glassActiveBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Dns,
+                                                    contentDescription = null,
+                                                    tint = theme.accentPrimary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = "Live System DNS (${dnsStatus.networkLabel})",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = theme.textPrimary
+                                                )
+                                            }
+                                            Surface(shape = CircleShape, color = badgeBg) {
+                                                Text(
+                                                    text = badgeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeFg,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = when (dnsStatus.mode) {
+                                                PrivateDnsMode.ACTIVE_CUSTOM ->
+                                                    "Resolver: ${dnsStatus.serverName}" +
+                                                        (matchedPreset?.let { " · ${it.provider}" } ?: "")
+                                                PrivateDnsMode.AUTOMATIC ->
+                                                    "System DNS-over-TLS is set to Automatic on ${dnsStatus.networkLabel}."
+                                                PrivateDnsMode.OFF ->
+                                                    "Private DNS is currently Off on ${dnsStatus.networkLabel}. Copy a hostname below to enable ad-blocking DNS."
+                                                PrivateDnsMode.NO_NETWORK ->
+                                                    "No active internet connection detected."
+                                                PrivateDnsMode.LEGACY_ANDROID ->
+                                                    "Android 9+ is required for live Private DNS status inspection."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CrystalPill(
+                                                label = "Re-check",
+                                                selected = false,
+                                                onClick = {
+                                                    val updated = PrivateDnsInspector.inspect(context)
+                                                    dnsStatus = updated
+                                                    val statusLabel = when (updated.mode) {
+                                                        PrivateDnsMode.ACTIVE_CUSTOM -> updated.serverName ?: "Active"
+                                                        PrivateDnsMode.AUTOMATIC -> "Automatic"
+                                                        PrivateDnsMode.OFF -> "Off"
+                                                        PrivateDnsMode.NO_NETWORK -> "Offline"
+                                                        PrivateDnsMode.LEGACY_ANDROID -> "Android < 9"
+                                                    }
+                                                    onShowToast("DNS: $statusLabel")
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Refresh,
+                                                        contentDescription = null,
+                                                        tint = theme.accentPrimary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("recheck_dns_btn")
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             item {
                                 GlossyCrystalActionButton(
                                     onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                                        val launched = runCatching {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                context.startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+                                            } else {
+                                                context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                                            }
+                                        }.isSuccess
+                                        if (!launched) {
+                                            runCatching { context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -962,10 +1521,11 @@ fun YouSettingsSheet(
                                 }
                             }
                             items(MediaCatalog.PRIVATE_DNS_PRESETS, key = { it.id }) { dns ->
+                                val isCopied = copiedDnsId == dns.id
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = theme.glassBg,
-                                    border = BorderStroke(1.dp, theme.glassBorder)
+                                    color = if (isCopied) theme.glassActiveBg else theme.glassBg,
+                                    border = BorderStroke(1.dp, if (isCopied) theme.glassActiveBorder else theme.glassBorder)
                                 ) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -981,14 +1541,23 @@ fun YouSettingsSheet(
                                                 onClick = {
                                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                                     cm.setPrimaryClip(ClipData.newPlainText("Private DNS", dns.hostname))
+                                                    copiedDnsId = dns.id
                                                     onShowToast("Copied ${dns.hostname}")
                                                 },
-                                                modifier = Modifier.size(40.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
-                                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy DNS hostname", tint = theme.accentPrimary)
+                                                Icon(
+                                                    imageVector = if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                                    contentDescription = if (isCopied) "Copied DNS hostname" else "Copy DNS hostname",
+                                                    tint = theme.accentPrimary
+                                                )
                                             }
                                         }
-                                        Text(dns.hostname, style = MaterialTheme.typography.labelMedium, color = theme.accentPrimary)
+                                        Text(
+                                            text = if (isCopied) "${dns.hostname} · Copied" else dns.hostname,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = theme.accentPrimary
+                                        )
                                         Text(dns.bestFor, style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
                                     }
                                 }
@@ -1039,31 +1608,51 @@ private fun CompactVideoRow(
         onClick = onPlay,
         shape = RoundedCornerShape(14.dp),
         color = theme.glassBg,
-        border = BorderStroke(1.dp, theme.glassBorder)
+        border = BorderStroke(1.dp, theme.glassBorder),
+        modifier = Modifier.heightIn(min = 56.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val initialThumb = remember(video.id, video.thumbnail) {
+                normalizeSheetThumbUrl(video.thumbnail, video.fallbackThumbnail)
+            }
+            var activeThumb by remember(video.id, initialThumb) { mutableStateOf(initialThumb) }
             AsyncImage(
-                model = video.thumbnail,
+                model = activeThumb,
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
+                onError = {
+                    if (activeThumb != video.fallbackThumbnail) {
+                        activeThumb = video.fallbackThumbnail
+                    }
+                },
                 modifier = Modifier
                     .size(width = 72.dp, height = 46.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFF1F5F9))
+                    .background(theme.thumbPlaceholderColor)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(video.title, style = MaterialTheme.typography.labelLarge, color = theme.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(video.channel, style = MaterialTheme.typography.bodySmall, color = theme.textSecondary, maxLines = 1)
             }
             if (onRemove != null) {
-                IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove item", tint = theme.textSecondary)
                 }
             }
         }
+    }
+}
+
+private fun normalizeSheetThumbUrl(url: String, fallback: String): String {
+    val raw = url.trim()
+    return when {
+        raw.startsWith("https://") -> raw
+        raw.startsWith("//") -> "https:$raw"
+        raw.startsWith("http://") -> raw.replaceFirst("http://", "https://")
+        else -> fallback
     }
 }

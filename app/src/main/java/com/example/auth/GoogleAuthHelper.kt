@@ -26,7 +26,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import java.security.MessageDigest
 
 @Immutable
 @Serializable
@@ -34,14 +33,16 @@ data class AuthUserInfo(
     val uid: String,
     val displayName: String,
     val email: String,
-    val photoUrl: String? = null
+    val photoUrl: String? = null,
+    val isGuest: Boolean = false
 )
 
 fun FirebaseUser.toAuthUserInfo(): AuthUserInfo = AuthUserInfo(
     uid = uid,
     displayName = displayName?.takeIf { it.isNotBlank() } ?: email?.substringBefore("@") ?: "Google User",
     email = email.orEmpty(),
-    photoUrl = photoUrl?.toString()
+    photoUrl = photoUrl?.toString(),
+    isGuest = false
 )
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -62,24 +63,17 @@ object GoogleAuthHelper {
     fun isGoogleSignInConfigured(context: Context): Boolean =
         resolveWebClientId(context).isNotBlank()
 
-    fun createEmailProfile(rawEmail: String, rawName: String = ""): AuthUserInfo {
-        val cleanEmail = rawEmail.trim().lowercase()
-        val fallbackName = cleanEmail.substringBefore("@").ifBlank { "BananaPlay User" }
-        val cleanName = rawName.trim().ifBlank { fallbackName }
-        return AuthUserInfo(
-            uid = stableUidForEmail(cleanEmail.ifBlank { cleanName }),
-            displayName = cleanName,
-            email = cleanEmail,
-            photoUrl = null
-        )
-    }
+    fun createGuestProfile(): AuthUserInfo = AuthUserInfo(
+        uid = "guest_local",
+        displayName = "Guest",
+        email = "",
+        photoUrl = null,
+        isGuest = true
+    )
 
     /**
-     * Interactive Google Sign-In triggered ONLY when the user explicitly taps Sign In or Switch Account.
-     * Extracts verified Google account details (email, name, avatar) and attempts Firebase Auth exchange.
-     * Even if Firebase credential exchange fails due to SHA-1/emulator environment differences,
-     * returns the verified Google account info so the app persists the session and never traps the user
-     * in a repeated sign-in loop.
+     * Interactive Google Sign-In using Jetpack Credential Manager and Firebase Auth.
+     * Fails cleanly with an actionable error instead of synthesizing fake unauthenticated sessions.
      */
     suspend fun signInWithGoogle(activity: Activity): Result<AuthUserInfo> {
         val webClientId = resolveWebClientId(activity)
@@ -117,7 +111,7 @@ object GoogleAuthHelper {
                 return Result.failure(IllegalStateException("Sign-in cancelled"))
             } catch (_: NoCredentialException) {
                 return Result.failure(
-                    IllegalStateException("No Google account found on this device. Please add a Gmail account in Android Settings.")
+                    IllegalStateException("No Google account found on this device. Add a Google account in Android Settings or continue in Guest Mode.")
                 )
             } catch (fallbackErr: GetCredentialException) {
                 Log.e(TAG, "Credential Manager fallback error: ${fallbackErr.type}", fallbackErr)
@@ -171,33 +165,16 @@ object GoogleAuthHelper {
             ?: tokenEmail.substringBefore("@").ifBlank { "Google User" }
         val tokenPhoto = idTokenCredential.profilePictureUri?.toString()
 
-        val firebaseUser = runCatching {
-            val firebaseCred = GoogleAuthProvider.getCredential(idTokenCredential.idToken, null)
-            Firebase.auth.signInWithCredential(firebaseCred).await().user
-        }.onFailure { err ->
-            Log.w(TAG, "Firebase Auth credential exchange warning; preserving verified Google session locally", err)
-        }.getOrNull()
-
-        if (firebaseUser != null) {
-            return AuthUserInfo(
-                uid = firebaseUser.uid,
-                displayName = firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: tokenName,
-                email = firebaseUser.email?.takeIf { it.isNotBlank() } ?: tokenEmail,
-                photoUrl = firebaseUser.photoUrl?.toString()?.takeIf { it.isNotBlank() } ?: tokenPhoto
-            )
-        }
+        val firebaseCred = GoogleAuthProvider.getCredential(idTokenCredential.idToken, null)
+        val firebaseUser = Firebase.auth.signInWithCredential(firebaseCred).await().user
+            ?: throw IllegalStateException("Firebase authentication did not return a valid session.")
 
         return AuthUserInfo(
-            uid = stableUidForEmail(tokenEmail.ifBlank { tokenName }),
-            displayName = tokenName,
-            email = tokenEmail,
-            photoUrl = tokenPhoto
+            uid = firebaseUser.uid,
+            displayName = firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: tokenName,
+            email = firebaseUser.email?.takeIf { it.isNotBlank() } ?: tokenEmail,
+            photoUrl = firebaseUser.photoUrl?.toString()?.takeIf { it.isNotBlank() } ?: tokenPhoto,
+            isGuest = false
         )
-    }
-
-    private fun stableUidForEmail(seed: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(seed.lowercase().toByteArray())
-        val hex = digest.take(12).joinToString("") { "%02x".format(it) }
-        return "google_$hex"
     }
 }

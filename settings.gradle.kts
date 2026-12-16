@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BananaPlay"
+rootProject.name = "Alpha Premium Plus"
 include(":app")

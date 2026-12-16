@@ -20,10 +20,25 @@ data class GlobalAppTheme(
     val glassActiveBorder: Color,
     val textPrimary: Color,
     val textSecondary: Color
-)
+) {
+    val sheetContainerColor: Color
+        get() = if (isDark) Color(0xF50E1424) else Color(0xFCFFFFFF)
+
+    val thumbPlaceholderColor: Color
+        get() = if (isDark) Color(0xFF161E31) else Color(0xFFF1F5F9)
+
+    val errorContainerColor: Color
+        get() = if (isDark) Color(0x33F43F5E) else Color(0x1AE11D48)
+
+    val errorContentColor: Color
+        get() = if (isDark) Color(0xFFFDA4AF) else Color(0xFF9F1239)
+
+    val liveBadgeColor: Color
+        get() = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+}
 
 object GlobalThemeCatalog {
-    val FAMILIES = listOf("All", "Prism", "Quartz", "Warm", "Botanical", "Silk")
+    val FAMILIES = listOf("All", "Night", "Prism", "Quartz", "Warm", "Botanical", "Silk")
 
     val RAINBOW_CRYSTAL = GlobalAppTheme(
         id = "rainbow-crystal",
@@ -42,8 +57,112 @@ object GlobalThemeCatalog {
         textSecondary = Color(0xFF4B5563)
     )
 
+    val OBSIDIAN_PRISM = GlobalAppTheme(
+        id = "night-obsidian-prism",
+        name = "Obsidian Prism",
+        family = "Night",
+        isDark = true,
+        pageBgStart = Color(0xFF070912),
+        pageBgMid = Color(0xFF0E1324),
+        pageBgEnd = Color(0xFF090C18),
+        accentPrimary = Color(0xFFF43F5E),
+        accentSecondary = Color(0xFFA855F7),
+        glassBg = Color(0xDE131A2D),
+        glassBorder = Color(0x3DFFFFFF),
+        glassActiveBg = Color(0x33F43F5E),
+        glassActiveBorder = Color(0xCCF43F5E),
+        textPrimary = Color(0xFFF8FAFC),
+        textSecondary = Color(0xFFCBD5E1)
+    )
+
     val THEMES: List<GlobalAppTheme> = listOf(
         RAINBOW_CRYSTAL,
+        OBSIDIAN_PRISM,
+        GlobalAppTheme(
+            id = "night-midnight-sapphire",
+            name = "Midnight Sapphire",
+            family = "Night",
+            isDark = true,
+            pageBgStart = Color(0xFF050A17),
+            pageBgMid = Color(0xFF0B162D),
+            pageBgEnd = Color(0xFF060E1F),
+            accentPrimary = Color(0xFF38BDF8),
+            accentSecondary = Color(0xFF6366F1),
+            glassBg = Color(0xDF0F1C36),
+            glassBorder = Color(0x40BAE6FD),
+            glassActiveBg = Color(0x3338BDF8),
+            glassActiveBorder = Color(0xCC38BDF8),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFBAE6FD)
+        ),
+        GlobalAppTheme(
+            id = "night-emerald-noir",
+            name = "Emerald Night",
+            family = "Night",
+            isDark = true,
+            pageBgStart = Color(0xFF050F0B),
+            pageBgMid = Color(0xFF0A1F17),
+            pageBgEnd = Color(0xFF06130E),
+            accentPrimary = Color(0xFF10B981),
+            accentSecondary = Color(0xFF14B8A6),
+            glassBg = Color(0xDF0E2119),
+            glassBorder = Color(0x40A7F3D0),
+            glassActiveBg = Color(0x3310B981),
+            glassActiveBorder = Color(0xCC10B981),
+            textPrimary = Color(0xFFF0FDF4),
+            textSecondary = Color(0xFFA7F3D0)
+        ),
+        GlobalAppTheme(
+            id = "night-crimson-noir",
+            name = "Crimson Noir",
+            family = "Night",
+            isDark = true,
+            pageBgStart = Color(0xFF0F060A),
+            pageBgMid = Color(0xFF1D0B14),
+            pageBgEnd = Color(0xFF11070C),
+            accentPrimary = Color(0xFFFB7185),
+            accentSecondary = Color(0xFFF59E0B),
+            glassBg = Color(0xDF211019),
+            glassBorder = Color(0x40FECDD3),
+            glassActiveBg = Color(0x33FB7185),
+            glassActiveBorder = Color(0xCCFB7185),
+            textPrimary = Color(0xFFFFF1F2),
+            textSecondary = Color(0xFFFECDD3)
+        ),
+        GlobalAppTheme(
+            id = "night-amethyst-eclipse",
+            name = "Amethyst Eclipse",
+            family = "Night",
+            isDark = true,
+            pageBgStart = Color(0xFF090612),
+            pageBgMid = Color(0xFF150E29),
+            pageBgEnd = Color(0xFF0C0818),
+            accentPrimary = Color(0xFFC084FC),
+            accentSecondary = Color(0xFFF472B6),
+            glassBg = Color(0xDF18112D),
+            glassBorder = Color(0x40E9D5FF),
+            glassActiveBg = Color(0x33C084FC),
+            glassActiveBorder = Color(0xCCC084FC),
+            textPrimary = Color(0xFFFAF5FF),
+            textSecondary = Color(0xFFE9D5FF)
+        ),
+        GlobalAppTheme(
+            id = "night-amber-void",
+            name = "Amber Void",
+            family = "Night",
+            isDark = true,
+            pageBgStart = Color(0xFF0B0805),
+            pageBgMid = Color(0xFF1A130B),
+            pageBgEnd = Color(0xFF0E0A06),
+            accentPrimary = Color(0xFFFBBF24),
+            accentSecondary = Color(0xFFF97316),
+            glassBg = Color(0xDF1E160E),
+            glassBorder = Color(0x40FDE68A),
+            glassActiveBg = Color(0x33FBBF24),
+            glassActiveBorder = Color(0xCCFBBF24),
+            textPrimary = Color(0xFFFFFBEB),
+            textSecondary = Color(0xFFFDE68A)
+        ),
         GlobalAppTheme(
             id = "prism-diamond-dew",
             name = "Diamond Dew",

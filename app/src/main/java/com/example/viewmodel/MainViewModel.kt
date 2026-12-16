@@ -63,19 +63,19 @@ data class BananaPlayUiState(
     val isHomeRefreshing: Boolean = false,
     val isHomeAppending: Boolean = false,
 
-    // Watch Player (100% Native MX ExoPlayer)
+    // Native Video Player
     val activeVideo: VideoItem? = null,
-    val activeVideoStartSec: Long = 0L,
     val isPlayerMinimized: Boolean = false,
-    val isResolvingStream: Boolean = false,
-    val activeManifest: StreamManifest? = null,
-    val selectedQualityLabel: String = "Auto HD",
+    val selectedQualityLabel: String = "Auto",
     val streamError: String? = null,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val chapters: List<VideoChapter> = emptyList(),
     val relatedVideos: List<VideoItem> = emptyList(),
+
+    // Stream state & Sleep Timer
+    val isResolvingStream: Boolean = false,
+    val activeManifest: StreamManifest? = null,
     val playerSleepRemainingSec: Int = 0,
-    val lastSkippedNotice: String? = null,
 
     // Crystal Music Hub
     val selectedMusicPlatform: String = "ytmusic",
@@ -106,9 +106,11 @@ data class BananaPlayUiState(
     val recentSearches: List<String> = emptyList(),
     val pinnedTopics: List<String> = emptyList(),
     val blockedChannels: List<String> = emptyList(),
+    val channelWatchCounts: Map<String, Int> = emptyMap(),
+    val categoryWatchCounts: Map<String, Int> = emptyMap(),
+    val keywordWatchCounts: Map<String, Int> = emptyMap(),
     val showThemeStudio: Boolean = false,
     val showYouHub: Boolean = false,
-    val showSearchSheet: Boolean = false,
     val toastMessage: String? = null
 )
 
@@ -118,6 +120,7 @@ class MainViewModel(
     private val cloudRepo: CloudSyncRepository
 ) : AndroidViewModel(application) {
     private val uid: String = authUser.uid
+    private val isGuestSession: Boolean = authUser.isGuest
     private val api = YouTubeApiClient()
     private val radioRepo = RadioRepository()
     private val prefsStore = LocalPrefsStore(application)
@@ -127,20 +130,27 @@ class MainViewModel(
     val uiState: StateFlow<BananaPlayUiState> = _uiState.asStateFlow()
 
     val playbackState: StateFlow<PlaybackSnapshot> = mediaController.snapshot
-    private var activeQualityIndex: Int = 0
+    val visualizerBars: StateFlow<FloatArray> = mediaController.visualizerBars
 
     private var homePage = 0
     private var prefetchedHomePage: List<VideoItem> = emptyList()
+    private var homeLoadJob: Job? = null
     private var homePrefetchJob: Job? = null
     private var homeAppendJob: Job? = null
+    private var musicLoadJob: Job? = null
+    private var radioLoadJob: Job? = null
     private var streamLoadJob: Job? = null
+    private var bufferingWatchdogJob: Job? = null
     private var sleepTimerJob: Job? = null
-    private var sponsorWatchJob: Job? = null
-    private var progressSaveJob: Job? = null
+    private var sponsorLoopJob: Job? = null
     private var cloudObserveJob: Job? = null
     private var suggestJob: Job? = null
     private var musicLoadedOnce = false
     private var radioLoadedOnce = false
+    private val triedQualityLabels = HashSet<String>()
+    private val triedMirrorTags = HashSet<String>()
+    private var triedMusicFallbackUrl = false
+    private var lastProgressSaveAtMs = 0L
 
     private val categoryQueryPools: Map<String, List<String>> = mapOf(
         "For You" to listOf(
@@ -238,11 +248,13 @@ class MainViewModel(
     init {
         mediaController.onTrackEnded = { handlePlaybackEnded() }
         mediaController.onStreamError = { _ -> tryFallbackStreamQuality() }
+        startSponsorBlockAndProgressLoop()
 
         viewModelScope.launch {
+            launch { api.warmupResolvers() }
             val saved = prefsStore.stateFlow.first()
             applyPersistedState(saved)
-            val isFirebaseMatch = runCatching {
+            val isFirebaseMatch = !isGuestSession && runCatching {
                 Firebase.auth.currentUser?.uid == uid
             }.getOrDefault(false)
             if (isFirebaseMatch) {
@@ -256,8 +268,6 @@ class MainViewModel(
             }
             loadHomeCategory("For You")
         }
-
-        startSponsorBlockAndProgressLoop()
     }
 
     private fun startCloudObservation() {
@@ -312,9 +322,15 @@ class MainViewModel(
     fun prepareForSignOut() {
         cloudObserveJob?.cancel()
         streamLoadJob?.cancel()
-        sponsorWatchJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         sleepTimerJob?.cancel()
         mediaController.stop()
+    }
+
+    fun pauseForBackgroundIfDisabled() {
+        if (!_uiState.value.mediaPrefs.backgroundAudio) {
+            mediaController.pause()
+        }
     }
 
     private fun applyPersistedState(saved: PersistedAppState) {
@@ -334,13 +350,16 @@ class MainViewModel(
                 recentSearches = saved.recentSearches,
                 pinnedTopics = saved.pinnedTopics,
                 blockedChannels = saved.blockedChannels,
-                favoriteRadioIds = saved.favoriteRadioIds
+                favoriteRadioIds = saved.favoriteRadioIds,
+                channelWatchCounts = saved.channelWatchCounts,
+                categoryWatchCounts = saved.categoryWatchCounts,
+                keywordWatchCounts = saved.keywordWatchCounts
             )
         }
     }
 
     fun selectTab(tab: RootTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        _uiState.update { it.copy(selectedTab = tab, showYouHub = false) }
         if (tab == RootTab.MUSIC && !musicLoadedOnce) {
             musicLoadedOnce = true
             loadMusicFeed(_uiState.value.selectedMusicPlatform, _uiState.value.selectedMusicMood)
@@ -354,36 +373,49 @@ class MainViewModel(
     // ==================== HOME FEED (REAL YOUTUBE BROWSE + PERSONALIZED) ====================
 
     fun loadHomeCategory(category: String, isRefresh: Boolean = false) {
+        homeLoadJob?.cancel()
         homePrefetchJob?.cancel()
         homeAppendJob?.cancel()
         homePage = 0
         prefetchedHomePage = emptyList()
 
+        val prev = _uiState.value
+        val isSwitchingCategory = category != prev.selectedCategory || prev.homeSearchQuery.isNotBlank()
+
         _uiState.update {
             it.copy(
                 selectedCategory = category,
                 homeSearchQuery = "",
-                isHomeLoading = !isRefresh && it.homeVideos.isEmpty(),
+                homeVideos = if (isSwitchingCategory) emptyList() else it.homeVideos,
+                isHomeLoading = !isRefresh && (it.homeVideos.isEmpty() || isSwitchingCategory),
                 isHomeRefreshing = isRefresh
             )
         }
 
-        if (category == "Subscriptions") {
-            loadSubscriptionsFeed()
-            return
-        }
-
-        viewModelScope.launch {
+        homeLoadJob = viewModelScope.launch {
             val isLive = category == "Live"
-            val combined = if (category == "For You") {
-                loadPersonalizedYouTubeHome()
-            } else {
-                val query = if (isLive) {
-                    liveSubtopicQueries[_uiState.value.selectedLiveTopic] ?: "live news music india 24/7"
-                } else {
-                    queryForHomeCategory(category, 0)
+            val combined = when {
+                category == "For You" -> loadPersonalizedYouTubeHome()
+                isLive -> {
+                    val query = liveSubtopicQueries[_uiState.value.selectedLiveTopic] ?: "live news music india 24/7"
+                    api.searchVideos(query, category, limit = 26, liveOnly = true)
                 }
-                api.searchVideos(query, category, limit = 26, liveOnly = isLive)
+                else -> {
+                    val query = queryForHomeCategory(category, 0)
+                    val freshDef = async { api.searchVideos(query, category, limit = 20, freshOnly = true) }
+                    val newestDef = async { api.searchVideos(query, category, limit = 16, sortByNewest = true) }
+                    val freshItems = freshDef.await()
+                    val newestItems = newestDef.await()
+                    val merged = LinkedHashMap<String, VideoItem>()
+                    newestItems.forEach { merged.putIfAbsent(it.id, it) }
+                    freshItems.forEach { merged.putIfAbsent(it.id, it) }
+                    val baseList = if (merged.isNotEmpty()) {
+                        merged.values.toList()
+                    } else {
+                        api.searchVideos(query, category, limit = 26)
+                    }
+                    rankByFreshness(baseList)
+                }
             }
 
             val filtered = filterBlocked(combined)
@@ -400,68 +432,212 @@ class MainViewModel(
 
     private suspend fun loadPersonalizedYouTubeHome(): List<VideoItem> {
         val st = _uiState.value
-        val personalSeedQuery: String? = when {
-            st.subscriptions.isNotEmpty() -> "${st.subscriptions.first().name} latest"
-            st.watchHistory.isNotEmpty() -> "${st.watchHistory.first().channel} latest"
-            st.pinnedTopics.isNotEmpty() -> "${st.pinnedTopics.first()} latest"
-            else -> null
+
+        // Build ranked seed queries from what the user watches & searches most
+        val rankedSeedQueries = buildAlgorithmSeedQueries(st)
+
+        val homeDef = viewModelScope.async { api.fetchBrowseFeed("FEwhat_to_watch", "For You", limit = 22) }
+        val trendingDef = viewModelScope.async { api.fetchBrowseFeed("FEtrending", "For You", limit = 20) }
+        val freshTrendingDef = viewModelScope.async {
+            api.searchVideos("trending new videos today india", "For You", limit = 18, freshOnly = true)
+        }
+        val newestTodayDef = viewModelScope.async {
+            api.searchVideos("new latest video today india", "For You", limit = 14, sortByNewest = true)
+        }
+        val seedDefs = rankedSeedQueries.take(3).map { seed ->
+            viewModelScope.async { api.searchVideos(seed, "For You", limit = 14, freshOnly = true) }
         }
 
-        val homeDef = viewModelScope.async { api.fetchBrowseFeed("FEwhat_to_watch", "For You", limit = 24) }
-        val trendingDef = viewModelScope.async { api.fetchBrowseFeed("FEtrending", "For You", limit = 24) }
-        val personalDef = viewModelScope.async {
-            if (personalSeedQuery != null) {
-                api.searchVideos(personalSeedQuery, "For You", limit = 12)
-            } else {
-                emptyList()
-            }
-        }
-
-        val homeItems = homeDef.await()
+        val personalItems = seedDefs.flatMap { it.await() }
+        val newestTodayItems = newestTodayDef.await()
+        val freshTrendingItems = freshTrendingDef.await()
         val trendingItems = trendingDef.await()
-        val personalItems = personalDef.await()
+        val homeItems = homeDef.await()
 
         val merged = LinkedHashMap<String, VideoItem>()
-        // Interleave personalized picks + YouTube Home + YouTube Trending for a genuine YouTube feel
-        val maxLen = maxOf(homeItems.size, trendingItems.size, personalItems.size)
-        for (i in 0 until maxLen) {
-            personalItems.getOrNull(i)?.let { merged.putIfAbsent(it.id, it) }
-            homeItems.getOrNull(i)?.let { merged.putIfAbsent(it.id, it) }
-            trendingItems.getOrNull(i)?.let { merged.putIfAbsent(it.id, it) }
+        val sourceRanks = HashMap<String, Double>()
+        personalItems.forEachIndexed { idx, item ->
+            merged.putIfAbsent(item.id, item)
+            sourceRanks[item.id] = maxOf(sourceRanks[item.id] ?: 0.0, 26.0 - idx * 0.6)
+        }
+        freshTrendingItems.forEachIndexed { idx, item ->
+            merged.putIfAbsent(item.id, item)
+            sourceRanks[item.id] = maxOf(sourceRanks[item.id] ?: 0.0, 22.0 - idx * 0.5)
+        }
+        newestTodayItems.forEachIndexed { idx, item ->
+            merged.putIfAbsent(item.id, item)
+            sourceRanks[item.id] = maxOf(sourceRanks[item.id] ?: 0.0, 18.0 - idx * 0.5)
+        }
+        trendingItems.forEachIndexed { idx, item ->
+            merged.putIfAbsent(item.id, item)
+            sourceRanks[item.id] = maxOf(sourceRanks[item.id] ?: 0.0, 15.0 - idx * 0.3)
+        }
+        homeItems.forEachIndexed { idx, item ->
+            merged.putIfAbsent(item.id, item)
+            sourceRanks[item.id] = maxOf(sourceRanks[item.id] ?: 0.0, 12.0 - idx * 0.3)
         }
 
         if (merged.isEmpty()) {
-            val fallback = api.searchVideos(queryForHomeCategory("For You", 0), "For You", limit = 26)
+            val fallback = api.searchVideos(queryForHomeCategory("For You", 0), "For You", limit = 26, freshOnly = true)
             fallback.forEach { merged.putIfAbsent(it.id, it) }
         }
-        return merged.values.toList()
+        return rankVideosByAlgorithm(merged.values.toList(), st, sourceRanks)
+    }
+
+    private fun buildAlgorithmSeedQueries(st: BananaPlayUiState): List<String> {
+        val seeds = LinkedHashSet<String>()
+
+        // 1. Most-watched creators (watch counts + watch history recency)
+        val channelScores = HashMap<String, Double>()
+        st.channelWatchCounts.forEach { (ch, count) ->
+            channelScores[ch] = (channelScores[ch] ?: 0.0) + count * 10.0
+        }
+        st.watchHistory.take(15).forEachIndexed { idx, v ->
+            val progressBonus = st.watchProgress[v.id]?.let { prog ->
+                if (prog.durationSec > 10L && prog.currentSec * 100L / prog.durationSec >= 40L) 8.0 else 0.0
+            } ?: 0.0
+            channelScores[v.channel] = (channelScores[v.channel] ?: 0.0) + (10.0 - idx * 0.5) + progressBonus
+        }
+        channelScores.entries
+            .filter { it.key.isNotBlank() && it.key != "Direct Link" && it.key != "YouTube" }
+            .sortedByDescending { it.value }
+            .take(2)
+            .forEach { (channel, _) -> seeds.add("$channel latest") }
+
+        // 2. Top watched categories & keywords & pinned topics
+        st.pinnedTopics.take(2).forEach { seeds.add("$it latest") }
+        st.categoryWatchCounts.entries
+            .filter { it.key !in setOf("For You", "Search", "Subscriptions") }
+            .sortedByDescending { it.value }
+            .take(2)
+            .forEach { (cat, _) ->
+                val pool = categoryQueryPools[cat]
+                if (!pool.isNullOrEmpty()) seeds.add(pool.first()) else seeds.add("$cat latest")
+            }
+
+        val topKeywords = st.keywordWatchCounts.entries
+            .sortedByDescending { it.value }
+            .take(3)
+            .map { it.key }
+        if (topKeywords.size >= 2) {
+            seeds.add(topKeywords.joinToString(" ") + " latest")
+        } else if (st.recentSearches.isNotEmpty()) {
+            seeds.add("${st.recentSearches.first()} latest")
+        }
+
+        return seeds.toList()
+    }
+
+    private fun freshnessScore(publishedAt: String): Double {
+        val p = publishedAt.trim().lowercase()
+        if (p.isEmpty() || p == "recent") return 6.0
+        if (p.contains("live") || p.contains("just now") || p.contains("second")) return 50.0
+        if (p.contains("minute")) return 46.0
+        val num = Regex("(\\d+)").find(p)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        return when {
+            p.contains("hour") -> (42.0 - num * 0.8).coerceAtLeast(28.0)
+            p.contains("day") -> when {
+                num <= 1 -> 24.0
+                num <= 3 -> 18.0
+                else -> 12.0
+            }
+            p.contains("week") -> if (num <= 1) 4.0 else -6.0
+            p.contains("month") -> -18.0
+            p.contains("year") -> -36.0
+            else -> 4.0
+        }
+    }
+
+    private fun rankByFreshness(candidates: List<VideoItem>): List<VideoItem> {
+        if (candidates.size <= 1) return candidates
+        return candidates
+            .mapIndexed { idx, video ->
+                val score = freshnessScore(video.publishedAt) - idx * 0.35
+                video to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
+
+    private fun rankVideosByAlgorithm(
+        candidates: List<VideoItem>,
+        st: BananaPlayUiState = _uiState.value,
+        sourceBonus: Map<String, Double> = emptyMap()
+    ): List<VideoItem> {
+        if (candidates.size <= 1) return candidates
+
+        val historyIds = st.watchHistory.map { it.id }.toSet()
+        val channelCountLower = st.channelWatchCounts.entries.associate { it.key.lowercase() to it.value }
+
+        // Average completion ratio per channel from watchProgress
+        val channelCompletionBonus = HashMap<String, Double>()
+        for (hist in st.watchHistory) {
+            val prog = st.watchProgress[hist.id] ?: continue
+            if (prog.durationSec > 10L) {
+                val ratio = prog.currentSec.toDouble() / prog.durationSec.toDouble()
+                if (ratio >= 0.40) {
+                    val key = hist.channel.lowercase()
+                    channelCompletionBonus[key] = maxOf(channelCompletionBonus[key] ?: 0.0, ratio * 22.0)
+                }
+            }
+        }
+
+        val pinnedTokens = st.pinnedTopics.flatMap { extractTopicKeywords(it) }.toSet()
+        val recentSearchTokens = st.recentSearches.take(5).flatMap { extractTopicKeywords(it) }.toSet()
+
+        val scored = candidates.mapIndexed { idx, video ->
+            val chLower = video.channel.lowercase()
+            val chWatches = channelCountLower[chLower] ?: 0
+            val catWatches = st.categoryWatchCounts[video.category] ?: 0
+            val titleTokens = extractTopicKeywords(video.title)
+
+            var score = (sourceBonus[video.id] ?: (10.0 - idx * 0.25)) + freshnessScore(video.publishedAt)
+            score += chWatches * 28.0
+            score += channelCompletionBonus[chLower] ?: 0.0
+            score += catWatches * 16.0
+
+            for (tok in titleTokens) {
+                score += (st.keywordWatchCounts[tok] ?: 0) * 10.0
+                if (tok in pinnedTokens) score += 26.0
+                if (tok in recentSearchTokens) score += 14.0
+            }
+
+            // Slightly demote already-watched videos so fresh videos rise to top
+            if (video.id in historyIds) {
+                val prog = st.watchProgress[video.id]
+                val completed = prog != null && prog.durationSec > 10L && prog.currentSec.toDouble() / prog.durationSec.toDouble() >= 0.75
+                score -= if (completed) 55.0 else 25.0
+            }
+
+            video to score
+        }.toMutableList()
+
+        // Diversity-aware greedy selection: prevents a single channel from dominating every consecutive slot
+        val result = ArrayList<VideoItem>(scored.size)
+        val pickedChannelCounts = HashMap<String, Int>()
+        while (scored.isNotEmpty()) {
+            var bestIdx = 0
+            var bestAdjusted = Double.NEGATIVE_INFINITY
+            for (i in scored.indices) {
+                val (vid, baseScore) = scored[i]
+                val chPenalty = (pickedChannelCounts[vid.channel.lowercase()] ?: 0) * 18.0
+                val adjusted = baseScore - chPenalty
+                if (adjusted > bestAdjusted) {
+                    bestAdjusted = adjusted
+                    bestIdx = i
+                }
+            }
+            val chosen = scored.removeAt(bestIdx).first
+            result.add(chosen)
+            val key = chosen.channel.lowercase()
+            pickedChannelCounts[key] = (pickedChannelCounts[key] ?: 0) + 1
+        }
+        return result
     }
 
     fun selectLiveSubtopic(topic: String) {
         _uiState.update { it.copy(selectedLiveTopic = topic) }
         loadHomeCategory("Live")
-    }
-
-    private fun loadSubscriptionsFeed() {
-        val subs = _uiState.value.subscriptions
-        if (subs.isEmpty()) {
-            _uiState.update { it.copy(homeVideos = emptyList(), isHomeLoading = false, isHomeRefreshing = false) }
-            return
-        }
-        viewModelScope.launch {
-            val batches = subs.take(6).map { ch ->
-                async { api.searchVideos("${ch.name} latest video", "Subscriptions", limit = 6) }
-            }.flatMap { it.await() }
-            val unique = LinkedHashMap<String, VideoItem>()
-            filterBlocked(batches).forEach { unique.putIfAbsent(it.id, it) }
-            _uiState.update {
-                it.copy(
-                    homeVideos = unique.values.toList(),
-                    isHomeLoading = false,
-                    isHomeRefreshing = false
-                )
-            }
-        }
     }
 
     fun updateSearchSuggestions(draftQuery: String) {
@@ -489,12 +665,13 @@ class MainViewModel(
                 channel = "Direct Link",
                 thumbnail = "https://i.ytimg.com/vi/$extractedId/hqdefault.jpg"
             )
-            _uiState.update { it.copy(showSearchSheet = false, searchSuggestions = emptyList()) }
+            _uiState.update { it.copy(showYouHub = false, searchSuggestions = emptyList()) }
             openVideo(directItem)
             return
         }
 
         recordRecentSearch(clean)
+        homeLoadJob?.cancel()
         homePrefetchJob?.cancel()
         homeAppendJob?.cancel()
         homePage = 0
@@ -505,13 +682,19 @@ class MainViewModel(
                 selectedTab = RootTab.HOME,
                 homeSearchQuery = clean,
                 searchSuggestions = emptyList(),
+                homeVideos = emptyList(),
                 isHomeLoading = true,
-                showSearchSheet = false
+                showYouHub = false
             )
         }
 
-        viewModelScope.launch {
-            val results = filterBlocked(api.searchVideos(clean, "Search", limit = 28))
+        homeLoadJob = viewModelScope.launch {
+            val freshDef = async { api.searchVideos(clean, "Search", limit = 20, freshOnly = true) }
+            val defaultDef = async { api.searchVideos(clean, "Search", limit = 20) }
+            val merged = LinkedHashMap<String, VideoItem>()
+            freshDef.await().forEach { merged.putIfAbsent(it.id, it) }
+            defaultDef.await().forEach { merged.putIfAbsent(it.id, it) }
+            val results = rankByFreshness(filterBlocked(merged.values.toList()))
             _uiState.update { it.copy(homeVideos = results, isHomeLoading = false) }
             prefetchNextHomePage(clean, 1, isSearch = true)
         }
@@ -523,7 +706,7 @@ class MainViewModel(
 
     fun loadMoreHomeVideos() {
         val st = _uiState.value
-        if (st.isHomeLoading || st.selectedCategory == "Subscriptions") return
+        if (st.isHomeLoading) return
 
         if (prefetchedHomePage.isNotEmpty()) {
             val buffered = prefetchedHomePage
@@ -546,7 +729,9 @@ class MainViewModel(
             } else {
                 queryForHomeCategory(st.selectedCategory, nextPage)
             }
-            val batch = filterBlocked(api.searchVideos(query, st.selectedCategory, limit = 22, liveOnly = isLive))
+            val batch = filterBlocked(
+                api.searchVideos(query, st.selectedCategory, limit = 22, liveOnly = isLive, freshOnly = !isLive)
+            )
             if (batch.isNotEmpty()) {
                 homePage = nextPage
                 appendUniqueHomeVideos(batch)
@@ -561,7 +746,9 @@ class MainViewModel(
         homePrefetchJob?.cancel()
         homePrefetchJob = viewModelScope.launch {
             val query = if (isSearch) "$key best $page" else queryForHomeCategory(key, page)
-            prefetchedHomePage = filterBlocked(api.searchVideos(query, key, limit = 22, liveOnly = isLive))
+            prefetchedHomePage = filterBlocked(
+                api.searchVideos(query, key, limit = 22, liveOnly = isLive, freshOnly = !isLive)
+            )
         }
     }
 
@@ -569,19 +756,22 @@ class MainViewModel(
         _uiState.update { st ->
             val seen = st.homeVideos.mapTo(HashSet(st.homeVideos.size + incoming.size)) { it.id }
             val fresh = incoming.filter { seen.add(it.id) }
-            if (fresh.isEmpty()) st else st.copy(homeVideos = st.homeVideos + fresh)
+            if (fresh.isEmpty()) st else {
+                val ordered = if (st.selectedCategory == "For You" && st.homeSearchQuery.isBlank()) {
+                    rankVideosByAlgorithm(fresh, st)
+                } else {
+                    rankByFreshness(fresh)
+                }
+                st.copy(homeVideos = st.homeVideos + ordered)
+            }
         }
     }
 
     private fun queryForHomeCategory(category: String, page: Int): String {
         val st = _uiState.value
         if (category == "For You") {
-            val dynamicSeeds = buildList {
-                st.pinnedTopics.forEach { add("$it latest") }
-                st.subscriptions.take(3).forEach { add("${it.name} latest") }
-                st.watchHistory.take(2).forEach { add("${it.channel} videos") }
-            }
-            if (dynamicSeeds.isNotEmpty() && page % 2 == 1) {
+            val dynamicSeeds = buildAlgorithmSeedQueries(st)
+            if (dynamicSeeds.isNotEmpty() && (page % 2 == 1 || st.channelWatchCounts.isNotEmpty())) {
                 return dynamicSeeds[page % dynamicSeeds.size]
             }
         }
@@ -597,31 +787,72 @@ class MainViewModel(
         return items.filterNot { it.channel.lowercase() in blocked }
     }
 
-    // ==================== NATIVE MX CINEMA PLAYER (100% EXOPLAYER) ====================
+    // ==================== 100% NATIVE IN-APP EXOPLAYER PLAYBACK ====================
+
+    private fun startBufferingWatchdog(expectedMode: ActivePlaybackMode) {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = viewModelScope.launch {
+            var waitedMs = 0L
+            while (waitedMs < 11_000L) {
+                delay(500L)
+                waitedMs += 500L
+                val pb = playbackState.value
+                if (pb.mode != expectedMode || pb.errorMessage != null) return@launch
+                if (!pb.isBuffering || pb.isPlaying || pb.currentPositionMs >= 400L) return@launch
+            }
+            val pb = playbackState.value
+            if (pb.mode == expectedMode && pb.isBuffering && !pb.isPlaying && pb.currentPositionMs < 400L) {
+                if (!tryFallbackStreamQuality()) {
+                    val msg = "Stream timed out while buffering. Tap Retry or Next."
+                    if (expectedMode == ActivePlaybackMode.VIDEO) {
+                        _uiState.update { it.copy(streamError = msg) }
+                    }
+                    mediaController.reportStreamError(msg, expectedMode)
+                }
+            }
+        }
+    }
 
     fun openVideo(video: VideoItem, audioOnly: Boolean = false) {
         streamLoadJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         mediaController.stop()
-        activeQualityIndex = 0
+        triedQualityLabels.clear()
+        triedMirrorTags.clear()
+        triedMusicFallbackUrl = false
         recordWatchHistory(video)
-        val resumeSec = if (video.isLive) 0L else (_uiState.value.watchProgress[video.id]?.currentSec ?: 0L).let {
-            if (it > 8L) it else 0L
+
+        val savedEntry = _uiState.value.watchProgress[video.id]
+        val startPosMs = if (
+            !video.isLive &&
+            savedEntry != null &&
+            savedEntry.durationSec > 15L &&
+            savedEntry.currentSec in 5L until (savedEntry.durationSec - 8L)
+        ) {
+            savedEntry.currentSec * 1000L
+        } else {
+            0L
         }
 
         _uiState.update {
             it.copy(
-                activeVideo = video,
-                activeVideoStartSec = resumeSec,
+                activeVideo = if (audioOnly) null else video,
                 activeMusicTrack = if (audioOnly) video else null,
                 activeRadioStation = null,
-                isPlayerMinimized = audioOnly,
+                selectedTab = if (audioOnly) RootTab.MUSIC else it.selectedTab,
+                isPlayerMinimized = false,
                 isResolvingStream = true,
                 activeManifest = null,
-                selectedQualityLabel = "Auto HD",
                 streamError = null,
+                selectedQualityLabel = it.mediaPrefs.preferredQuality,
                 sponsorSegments = emptyList(),
                 chapters = emptyList(),
-                relatedVideos = emptyList()
+                relatedVideos = emptyList(),
+                syncedLyrics = emptyList(),
+                plainLyrics = "",
+                isLyricsLoading = audioOnly,
+                showYouHub = false,
+                showThemeStudio = false
             )
         }
 
@@ -629,61 +860,131 @@ class MainViewModel(
             val manifestDef = async { api.fetchPlayableStream(video.id) }
             val nextDef = async { api.fetchNextDetails(video.id) }
             val sponsorDef = async {
-                if (_uiState.value.mediaPrefs.sponsorBlock) api.fetchSponsorSegments(video.id) else emptyList()
+                if (!audioOnly && _uiState.value.mediaPrefs.sponsorBlock) {
+                    api.fetchSponsorSegments(video.id)
+                } else {
+                    emptyList()
+                }
             }
+            val lyricsDef = if (audioOnly) async { api.fetchSyncedLyrics(video.title, video.channel) } else null
 
             val manifest = manifestDef.await()
-            val chosenOpt = manifest?.qualities?.firstOrNull()
-            var errorMsg: String? = null
+            val prefs = _uiState.value.mediaPrefs
 
-            if (manifest != null && chosenOpt != null) {
-                activeQualityIndex = 0
-                mediaController.playStream(
-                    videoUrl = chosenOpt.videoUrl,
-                    audioUrl = chosenOpt.audioUrl,
-                    isHls = chosenOpt.isHls,
-                    userAgent = manifest.userAgent,
-                    mode = ActivePlaybackMode.VIDEO,
-                    startPositionMs = resumeSec * 1000L,
-                    speed = _uiState.value.mediaPrefs.playbackSpeed
-                )
-            } else if (manifest != null && (manifest.hlsManifestUrl ?: manifest.streamUrl ?: manifest.audioOnlyUrl) != null) {
-                val url = manifest.hlsManifestUrl ?: manifest.streamUrl ?: manifest.audioOnlyUrl!!
-                mediaController.playStream(
-                    videoUrl = url,
-                    audioUrl = null,
-                    isHls = url == manifest.hlsManifestUrl,
-                    userAgent = manifest.userAgent,
-                    mode = ActivePlaybackMode.VIDEO,
-                    startPositionMs = resumeSec * 1000L,
-                    speed = _uiState.value.mediaPrefs.playbackSpeed
-                )
+            if (manifest != null) {
+                if (manifest.sourceTag.isNotBlank()) triedMirrorTags.add(manifest.sourceTag)
+                if (audioOnly) {
+                    val audioUrl = manifest.audioOnlyUrl ?: manifest.streamUrl ?: manifest.hlsManifestUrl
+                    if (audioUrl != null) {
+                        mediaController.playStream(
+                            videoUrl = audioUrl,
+                            audioUrl = null,
+                            isHls = audioUrl == manifest.hlsManifestUrl,
+                            userAgent = manifest.userAgent,
+                            mode = ActivePlaybackMode.MUSIC,
+                            speed = prefs.playbackSpeed,
+                            title = video.title,
+                            artist = video.channel,
+                            artworkUrl = video.thumbnail.ifBlank { video.fallbackThumbnail },
+                            startPositionMs = startPosMs
+                        )
+                        startBufferingWatchdog(ActivePlaybackMode.MUSIC)
+                    } else {
+                        mediaController.reportStreamError(
+                            "Audio stream could not be loaded.",
+                            ActivePlaybackMode.MUSIC
+                        )
+                    }
+                } else {
+                    val chosen = pickQualityOption(manifest, prefs.preferredQuality)
+                    if (chosen != null) {
+                        triedQualityLabels.add(chosen.label)
+                        _uiState.update { it.copy(selectedQualityLabel = chosen.label, streamError = null) }
+                        mediaController.playStream(
+                            videoUrl = chosen.videoUrl,
+                            audioUrl = chosen.audioUrl,
+                            isHls = chosen.isHls,
+                            userAgent = manifest.userAgent,
+                            mode = ActivePlaybackMode.VIDEO,
+                            speed = prefs.playbackSpeed,
+                            title = video.title,
+                            artist = video.channel,
+                            artworkUrl = video.thumbnail.ifBlank { video.fallbackThumbnail },
+                            startPositionMs = startPosMs
+                        )
+                        startBufferingWatchdog(ActivePlaybackMode.VIDEO)
+                    } else {
+                        val fallbackUrl = manifest.hlsManifestUrl ?: manifest.streamUrl
+                        if (fallbackUrl != null) {
+                            triedQualityLabels.add("Auto")
+                            _uiState.update { it.copy(selectedQualityLabel = "Auto", streamError = null) }
+                            mediaController.playStream(
+                                videoUrl = fallbackUrl,
+                                audioUrl = null,
+                                isHls = fallbackUrl == manifest.hlsManifestUrl,
+                                userAgent = manifest.userAgent,
+                                mode = ActivePlaybackMode.VIDEO,
+                                speed = prefs.playbackSpeed,
+                                title = video.title,
+                                artist = video.channel,
+                                artworkUrl = video.thumbnail.ifBlank { video.fallbackThumbnail },
+                                startPositionMs = startPosMs
+                            )
+                            startBufferingWatchdog(ActivePlaybackMode.VIDEO)
+                        } else {
+                            _uiState.update {
+                                it.copy(streamError = "This video stream is currently blocked or unavailable. Tap Retry or Up Next.")
+                            }
+                            mediaController.reportStreamError(
+                                "This video stream is currently blocked or unavailable.",
+                                ActivePlaybackMode.VIDEO
+                            )
+                        }
+                    }
+                }
             } else {
-                errorMsg = "Could not load native stream. Tap Retry to try again."
+                if (audioOnly) {
+                    mediaController.reportStreamError(
+                        "Audio stream could not be loaded for this track.",
+                        ActivePlaybackMode.MUSIC
+                    )
+                } else {
+                    _uiState.update {
+                        it.copy(streamError = "Could not load video stream right now. Tap Retry or choose Up Next.")
+                    }
+                    mediaController.reportStreamError(
+                        "Could not load video stream right now.",
+                        ActivePlaybackMode.VIDEO
+                    )
+                }
             }
 
             val nextPayload = nextDef.await()
-            val segments = sponsorDef.await()
-
+            val sponsors = sponsorDef.await()
+            val lyrics = lyricsDef?.await()
             _uiState.update {
                 it.copy(
                     isResolvingStream = false,
                     activeManifest = manifest,
-                    selectedQualityLabel = chosenOpt?.label ?: "HD",
-                    streamError = errorMsg,
-                    sponsorSegments = segments,
                     chapters = nextPayload.chapters,
-                    relatedVideos = filterBlocked(nextPayload.relatedVideos)
+                    relatedVideos = filterBlocked(nextPayload.relatedVideos),
+                    sponsorSegments = sponsors,
+                    syncedLyrics = lyrics?.first ?: it.syncedLyrics,
+                    plainLyrics = lyrics?.second ?: it.plainLyrics,
+                    isLyricsLoading = false
                 )
             }
         }
     }
 
+    internal fun pickQualityOption(manifest: StreamManifest, preferred: String): StreamQualityOption? =
+        selectBestQualityOption(manifest.qualities, preferred)
+
     fun selectStreamQuality(option: StreamQualityOption) {
+        val video = _uiState.value.activeVideo ?: return
         val manifest = _uiState.value.activeManifest ?: return
-        val idx = manifest.qualities.indexOfFirst { it.label == option.label }
-        if (idx >= 0) activeQualityIndex = idx
-        val currentPos = playbackState.value.currentPositionMs.coerceAtLeast(0L)
+        val resumeMs = playbackState.value.currentPositionMs.coerceAtLeast(0L)
+        triedQualityLabels.add(option.label)
         _uiState.update { it.copy(selectedQualityLabel = option.label, streamError = null) }
         mediaController.playStream(
             videoUrl = option.videoUrl,
@@ -691,40 +992,181 @@ class MainViewModel(
             isHls = option.isHls,
             userAgent = manifest.userAgent,
             mode = ActivePlaybackMode.VIDEO,
-            startPositionMs = currentPos,
-            speed = _uiState.value.mediaPrefs.playbackSpeed
+            speed = _uiState.value.mediaPrefs.playbackSpeed,
+            title = video.title,
+            artist = video.channel,
+            artworkUrl = video.thumbnail.ifBlank { video.fallbackThumbnail },
+            startPositionMs = resumeMs
         )
-        showToast("Quality · ${option.label}")
+        startBufferingWatchdog(ActivePlaybackMode.VIDEO)
     }
 
     private fun tryFallbackStreamQuality(): Boolean {
         val st = _uiState.value
-        val manifest = st.activeManifest ?: return false
-        if (st.activeVideo == null) return false
-        val nextIdx = activeQualityIndex + 1
-        if (nextIdx >= manifest.qualities.size) return false
-        activeQualityIndex = nextIdx
-        val nextOpt = manifest.qualities[nextIdx]
-        val currentPos = playbackState.value.currentPositionMs.coerceAtLeast(0L)
-        _uiState.update { it.copy(selectedQualityLabel = nextOpt.label, streamError = null) }
-        mediaController.playStream(
-            videoUrl = nextOpt.videoUrl,
-            audioUrl = nextOpt.audioUrl,
-            isHls = nextOpt.isHls,
-            userAgent = manifest.userAgent,
-            mode = ActivePlaybackMode.VIDEO,
-            startPositionMs = currentPos,
-            speed = st.mediaPrefs.playbackSpeed
-        )
-        return true
-    }
-
-    fun setBoostSpeed(active: Boolean) {
-        mediaController.setTemporaryBoostSpeed(active)
-    }
-
-    fun retryActiveStream() {
-        _uiState.value.activeVideo?.let { openVideo(it, audioOnly = false) }
+        val manifest = st.activeManifest
+        if (st.activeVideo != null && manifest != null) {
+            val nextOpt = manifest.qualities.firstOrNull { it.label !in triedQualityLabels && !it.isHls && it.audioUrl == null }
+                ?: manifest.qualities.firstOrNull { it.label !in triedQualityLabels && it.isHls }
+                ?: manifest.qualities.firstOrNull { it.label !in triedQualityLabels }
+            if (nextOpt != null) {
+                triedQualityLabels.add(nextOpt.label)
+                val resumeMs = playbackState.value.currentPositionMs.coerceAtLeast(0L)
+                _uiState.update { it.copy(selectedQualityLabel = nextOpt.label, streamError = null) }
+                mediaController.playStream(
+                    videoUrl = nextOpt.videoUrl,
+                    audioUrl = nextOpt.audioUrl,
+                    isHls = nextOpt.isHls,
+                    userAgent = manifest.userAgent,
+                    mode = ActivePlaybackMode.VIDEO,
+                    speed = st.mediaPrefs.playbackSpeed,
+                    title = st.activeVideo.title,
+                    artist = st.activeVideo.channel,
+                    artworkUrl = st.activeVideo.thumbnail.ifBlank { st.activeVideo.fallbackThumbnail },
+                    startPositionMs = resumeMs
+                )
+                startBufferingWatchdog(ActivePlaybackMode.VIDEO)
+                return true
+            }
+            val hlsUrl = manifest.hlsManifestUrl
+            if (hlsUrl != null && "HLS-FALLBACK" !in triedQualityLabels) {
+                triedQualityLabels.add("HLS-FALLBACK")
+                val resumeMs = playbackState.value.currentPositionMs.coerceAtLeast(0L)
+                _uiState.update { it.copy(selectedQualityLabel = "Auto", streamError = null) }
+                mediaController.playStream(
+                    videoUrl = hlsUrl,
+                    audioUrl = null,
+                    isHls = true,
+                    userAgent = manifest.userAgent,
+                    mode = ActivePlaybackMode.VIDEO,
+                    speed = st.mediaPrefs.playbackSpeed,
+                    title = st.activeVideo.title,
+                    artist = st.activeVideo.channel,
+                    artworkUrl = st.activeVideo.thumbnail.ifBlank { st.activeVideo.fallbackThumbnail },
+                    startPositionMs = resumeMs
+                )
+                startBufferingWatchdog(ActivePlaybackMode.VIDEO)
+                return true
+            }
+            if (triedMirrorTags.size < 3) {
+                val targetVideo = st.activeVideo
+                val resumeMs = playbackState.value.currentPositionMs.coerceAtLeast(0L)
+                val excluded = triedMirrorTags.toSet()
+                streamLoadJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                _uiState.update { it.copy(isResolvingStream = true, streamError = null) }
+                streamLoadJob = viewModelScope.launch {
+                    val backup = api.fetchPlayableStream(targetVideo.id, excludeMirrors = excluded)
+                    if (_uiState.value.activeVideo?.id != targetVideo.id) return@launch
+                    if (backup != null) {
+                        if (backup.sourceTag.isNotBlank()) triedMirrorTags.add(backup.sourceTag)
+                        triedQualityLabels.clear()
+                        val chosen = pickQualityOption(backup, st.mediaPrefs.preferredQuality)
+                        val playUrl = chosen?.videoUrl ?: backup.hlsManifestUrl ?: backup.streamUrl
+                        if (playUrl != null) {
+                            val label = chosen?.label ?: "Auto"
+                            triedQualityLabels.add(label)
+                            _uiState.update {
+                                it.copy(
+                                    isResolvingStream = false,
+                                    activeManifest = backup,
+                                    selectedQualityLabel = label,
+                                    streamError = null
+                                )
+                            }
+                            mediaController.playStream(
+                                videoUrl = playUrl,
+                                audioUrl = chosen?.audioUrl,
+                                isHls = chosen?.isHls ?: (playUrl == backup.hlsManifestUrl),
+                                userAgent = backup.userAgent,
+                                mode = ActivePlaybackMode.VIDEO,
+                                speed = _uiState.value.mediaPrefs.playbackSpeed,
+                                title = targetVideo.title,
+                                artist = targetVideo.channel,
+                                artworkUrl = targetVideo.thumbnail.ifBlank { targetVideo.fallbackThumbnail },
+                                startPositionMs = resumeMs
+                            )
+                            startBufferingWatchdog(ActivePlaybackMode.VIDEO)
+                            return@launch
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            streamError = "Source blocked across backup mirrors. Tap Retry or play Up Next."
+                        )
+                    }
+                    mediaController.reportStreamError(
+                        "Source blocked across backup mirrors.",
+                        ActivePlaybackMode.VIDEO
+                    )
+                }
+                return true
+            }
+            _uiState.update {
+                it.copy(streamError = "Source interrupted playback. Tap Retry or play Up Next.")
+            }
+            return false
+        }
+        if (st.activeMusicTrack != null && manifest != null) {
+            if (!triedMusicFallbackUrl) {
+                val altUrl = listOfNotNull(manifest.streamUrl, manifest.hlsManifestUrl)
+                    .firstOrNull { it != manifest.audioOnlyUrl }
+                if (altUrl != null) {
+                    triedMusicFallbackUrl = true
+                    val track = st.activeMusicTrack
+                    mediaController.playStream(
+                        videoUrl = altUrl,
+                        audioUrl = null,
+                        isHls = altUrl == manifest.hlsManifestUrl,
+                        userAgent = manifest.userAgent,
+                        mode = ActivePlaybackMode.MUSIC,
+                        speed = st.mediaPrefs.playbackSpeed,
+                        title = track.title,
+                        artist = track.channel,
+                        artworkUrl = track.thumbnail.ifBlank { track.fallbackThumbnail }
+                    )
+                    startBufferingWatchdog(ActivePlaybackMode.MUSIC)
+                    return true
+                }
+            }
+            if (triedMirrorTags.size < 3) {
+                val track = st.activeMusicTrack
+                val excluded = triedMirrorTags.toSet()
+                streamLoadJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                _uiState.update { it.copy(isResolvingStream = true) }
+                streamLoadJob = viewModelScope.launch {
+                    val backup = api.fetchPlayableStream(track.id, excludeMirrors = excluded)
+                    if (_uiState.value.activeMusicTrack?.id != track.id) return@launch
+                    val backupAudio = backup?.audioOnlyUrl ?: backup?.streamUrl ?: backup?.hlsManifestUrl
+                    if (backup != null && backupAudio != null) {
+                        if (backup.sourceTag.isNotBlank()) triedMirrorTags.add(backup.sourceTag)
+                        triedMusicFallbackUrl = false
+                        _uiState.update { it.copy(isResolvingStream = false, activeManifest = backup) }
+                        mediaController.playStream(
+                            videoUrl = backupAudio,
+                            audioUrl = null,
+                            isHls = backupAudio == backup.hlsManifestUrl,
+                            userAgent = backup.userAgent,
+                            mode = ActivePlaybackMode.MUSIC,
+                            speed = _uiState.value.mediaPrefs.playbackSpeed,
+                            title = track.title,
+                            artist = track.channel,
+                            artworkUrl = track.thumbnail.ifBlank { track.fallbackThumbnail }
+                        )
+                        startBufferingWatchdog(ActivePlaybackMode.MUSIC)
+                    } else {
+                        _uiState.update { it.copy(isResolvingStream = false) }
+                        mediaController.reportStreamError(
+                            "Audio stream unavailable across backup mirrors. Tap Retry or Next.",
+                            ActivePlaybackMode.MUSIC
+                        )
+                    }
+                }
+                return true
+            }
+        }
+        return false
     }
 
     fun toggleUnifiedPlayPause() {
@@ -739,6 +1181,10 @@ class MainViewModel(
         mediaController.seekRelative(deltaMs)
     }
 
+    fun setBoostSpeed(active: Boolean) {
+        mediaController.setTemporaryBoostSpeed(active)
+    }
+
     fun minimizePlayer() {
         _uiState.update { it.copy(isPlayerMinimized = true) }
     }
@@ -747,31 +1193,50 @@ class MainViewModel(
         _uiState.update { it.copy(isPlayerMinimized = false) }
     }
 
-    fun closePlayer() {
-        streamLoadJob?.cancel()
-        mediaController.stop()
-        _uiState.update {
-            it.copy(
-                activeVideo = null,
-                activeMusicTrack = null,
-                activeRadioStation = null,
-                isPlayerMinimized = false,
-                activeManifest = null,
-                streamError = null
-            )
+    fun retryActiveStream() {
+        val st = _uiState.value
+        when {
+            st.activeVideo != null -> openVideo(st.activeVideo)
+            st.activeMusicTrack != null -> playMusicTrack(st.activeMusicTrack)
+            st.activeRadioStation != null -> playRadioStation(st.activeRadioStation)
         }
     }
 
     fun playNextRelatedVideo() {
-        val next = _uiState.value.relatedVideos.firstOrNull()
-            ?: _uiState.value.savedQueue.firstOrNull()
-            ?: return
-        openVideo(next)
+        val st = _uiState.value
+        val curId = st.activeVideo?.id
+        val next = st.relatedVideos.firstOrNull { it.id != curId }
+            ?: st.savedQueue.firstOrNull { it.id != curId }
+            ?: st.homeVideos.firstOrNull { it.id != curId }
+        if (next != null) {
+            openVideo(next)
+        } else {
+            showToast("No Up Next video available")
+        }
     }
 
     fun switchToAudioMode(video: VideoItem) {
-        _uiState.update { it.copy(selectedTab = RootTab.MUSIC, isPlayerMinimized = true) }
-        playMusicTrack(video)
+        openVideo(video, audioOnly = true)
+    }
+
+    fun closePlayer() {
+        streamLoadJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        mediaController.stop()
+        _uiState.update {
+            it.copy(
+                activeVideo = null,
+                isPlayerMinimized = false,
+                streamError = null,
+                chapters = emptyList(),
+                relatedVideos = emptyList(),
+                sponsorSegments = emptyList(),
+                activeMusicTrack = null,
+                activeRadioStation = null,
+                activeManifest = null,
+                isResolvingStream = false
+            )
+        }
     }
 
     // ==================== YT MUSIC HUB ====================
@@ -788,6 +1253,8 @@ class MainViewModel(
     }
 
     fun loadMusicFeed(platformId: String, mood: String) {
+        musicLoadJob?.cancel()
+        musicLoadedOnce = true
         _uiState.update {
             it.copy(
                 selectedMusicPlatform = platformId,
@@ -796,7 +1263,7 @@ class MainViewModel(
                 isMusicLoading = true
             )
         }
-        viewModelScope.launch {
+        musicLoadJob = viewModelScope.launch {
             val query = when (platformId) {
                 "podcasts" -> "hindi english $mood podcast full episode audio"
                 "devotional" -> "$mood bhajan aarti mantra satsang audio"
@@ -822,8 +1289,10 @@ class MainViewModel(
             loadMusicFeed(_uiState.value.selectedMusicPlatform, _uiState.value.selectedMusicMood)
             return
         }
+        musicLoadJob?.cancel()
+        musicLoadedOnce = true
         _uiState.update { it.copy(musicSearchQuery = clean, isMusicLoading = true) }
-        viewModelScope.launch {
+        musicLoadJob = viewModelScope.launch {
             val tracks = api.searchMusic(clean, "Search", limit = 28)
             _uiState.update { it.copy(musicTracks = tracks, isMusicLoading = false) }
         }
@@ -831,18 +1300,24 @@ class MainViewModel(
 
     fun playMusicTrack(track: VideoItem) {
         streamLoadJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         mediaController.stop()
+        triedMirrorTags.clear()
+        triedMusicFallbackUrl = false
         recordWatchHistory(track)
         _uiState.update {
             it.copy(
-                activeMusicTrack = track,
                 activeVideo = null,
+                isPlayerMinimized = false,
+                streamError = null,
+                activeMusicTrack = track,
                 activeRadioStation = null,
-                isPlayerMinimized = true,
                 isResolvingStream = true,
                 syncedLyrics = emptyList(),
                 plainLyrics = "",
-                isLyricsLoading = true
+                isLyricsLoading = true,
+                showYouHub = false,
+                showThemeStudio = false
             )
         }
 
@@ -853,16 +1328,24 @@ class MainViewModel(
             val manifest = manifestDef.await()
             val audioUrl = manifest?.audioOnlyUrl ?: manifest?.streamUrl ?: manifest?.hlsManifestUrl
             if (manifest != null && audioUrl != null) {
+                if (manifest.sourceTag.isNotBlank()) triedMirrorTags.add(manifest.sourceTag)
                 mediaController.playStream(
                     videoUrl = audioUrl,
                     audioUrl = null,
                     isHls = audioUrl == manifest.hlsManifestUrl,
                     userAgent = manifest.userAgent,
                     mode = ActivePlaybackMode.MUSIC,
-                    speed = _uiState.value.mediaPrefs.playbackSpeed
+                    speed = _uiState.value.mediaPrefs.playbackSpeed,
+                    title = track.title,
+                    artist = track.channel,
+                    artworkUrl = track.thumbnail.ifBlank { track.fallbackThumbnail }
                 )
+                startBufferingWatchdog(ActivePlaybackMode.MUSIC)
             } else {
-                showToast("Audio stream unavailable, try next track")
+                mediaController.reportStreamError(
+                    "Audio stream could not be loaded for this track.",
+                    ActivePlaybackMode.MUSIC
+                )
             }
 
             val (synced, plain) = lyricsDef.await()
@@ -911,6 +1394,8 @@ class MainViewModel(
     // ==================== LIVE RADIO HUB ====================
 
     fun loadRadioStations(category: String, query: String = _uiState.value.radioSearchQuery) {
+        radioLoadJob?.cancel()
+        radioLoadedOnce = true
         _uiState.update {
             it.copy(
                 selectedRadioCategory = category,
@@ -918,7 +1403,7 @@ class MainViewModel(
                 isRadioLoading = true
             )
         }
-        viewModelScope.launch {
+        radioLoadJob = viewModelScope.launch {
             val stations = radioRepo.fetchStations(category, query)
             _uiState.update { it.copy(radioStations = stations, isRadioLoading = false) }
         }
@@ -926,20 +1411,32 @@ class MainViewModel(
 
     fun playRadioStation(station: RadioStation) {
         streamLoadJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         _uiState.update {
             it.copy(
-                activeRadioStation = station,
                 activeVideo = null,
+                isPlayerMinimized = false,
+                streamError = null,
+                activeRadioStation = station,
                 activeMusicTrack = null,
-                isPlayerMinimized = true
+                isResolvingStream = true,
+                showYouHub = false,
+                showThemeStudio = false
             )
         }
-        mediaController.playUri(
-            uri = station.streamUrl,
-            mode = ActivePlaybackMode.RADIO,
-            speed = 1.0f,
-            pitch = 1.0f
-        )
+        streamLoadJob = viewModelScope.launch {
+            val resolvedUrl = radioRepo.resolveDirectRadioStreamUrl(station.streamUrl)
+            if (_uiState.value.activeRadioStation?.id != station.id) return@launch
+            _uiState.update { it.copy(isResolvingStream = false) }
+            mediaController.playUri(
+                uri = resolvedUrl,
+                mode = ActivePlaybackMode.RADIO,
+                speed = 1.0f,
+                pitch = 1.0f,
+                title = station.name,
+                artist = "${station.category} · ${station.frequency}"
+            )
+        }
     }
 
     fun nextRadioStation() {
@@ -962,7 +1459,7 @@ class MainViewModel(
         _uiState.update { it.copy(favoriteRadioIds = updated) }
         viewModelScope.launch {
             prefsStore.saveFavoriteRadioIds(updated)
-            cloudRepo.updateProfileFields(uid, mapOf("favoriteRadioIds" to updated))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("favoriteRadioIds" to updated))
         }
     }
 
@@ -982,7 +1479,7 @@ class MainViewModel(
         _uiState.update { it.copy(acousticPresetId = preset.id) }
         viewModelScope.launch {
             prefsStore.saveAcousticPresetId(preset.id)
-            cloudRepo.updateProfileFields(uid, mapOf("acousticPresetId" to preset.id.take(64)))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("acousticPresetId" to preset.id.take(64)))
         }
         showToast("${preset.label} · ${preset.tagline}")
     }
@@ -1010,22 +1507,51 @@ class MainViewModel(
     }
 
     fun updateMediaPrefs(updater: (MediaPrefs) -> MediaPrefs) {
-        val updated = updater(_uiState.value.mediaPrefs)
+        val prev = _uiState.value.mediaPrefs
+        val updated = updater(prev)
         _uiState.update { it.copy(mediaPrefs = updated) }
         mediaController.setVolume(updated.volume)
         mediaController.setPlaybackSpeedAndPitch(updated.playbackSpeed)
+
+        // Apply Preferred Video Quality immediately if a video manifest is already loaded
+        if (updated.preferredQuality != prev.preferredQuality) {
+            val st = _uiState.value
+            val manifest = st.activeManifest
+            if (st.activeVideo != null && manifest != null) {
+                val chosen = pickQualityOption(manifest, updated.preferredQuality)
+                if (chosen != null && chosen.label != st.selectedQualityLabel) {
+                    selectStreamQuality(chosen)
+                }
+            }
+        }
+
+        // Fetch SponsorBlock segments immediately if toggled ON during an active video
+        if (!prev.sponsorBlock && updated.sponsorBlock) {
+            val activeVid = _uiState.value.activeVideo
+            if (activeVid != null && _uiState.value.sponsorSegments.isEmpty()) {
+                viewModelScope.launch {
+                    val segs = api.fetchSponsorSegments(activeVid.id)
+                    if (_uiState.value.activeVideo?.id == activeVid.id && _uiState.value.mediaPrefs.sponsorBlock) {
+                        _uiState.update { it.copy(sponsorSegments = segs) }
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             prefsStore.saveMediaPrefs(updated)
-            cloudRepo.updateProfileFields(
-                uid,
-                mapOf(
-                    "sponsorBlock" to updated.sponsorBlock,
-                    "autoplayNext" to updated.autoplayNext,
-                    "backgroundAudio" to updated.backgroundAudio,
-                    "playbackSpeed" to updated.playbackSpeed.toDouble().coerceIn(0.25, 3.0),
-                    "aspectMode" to CloudSyncRepository.safeAspectMode(updated.aspectMode)
+            if (!isGuestSession) {
+                cloudRepo.updateProfileFields(
+                    uid,
+                    mapOf(
+                        "sponsorBlock" to updated.sponsorBlock,
+                        "autoplayNext" to updated.autoplayNext,
+                        "backgroundAudio" to updated.backgroundAudio,
+                        "playbackSpeed" to updated.playbackSpeed.toDouble().coerceIn(0.25, 3.0),
+                        "aspectMode" to CloudSyncRepository.safeAspectMode(updated.aspectMode)
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -1033,11 +1559,39 @@ class MainViewModel(
         _uiState.update { it.copy(activeTheme = theme) }
         viewModelScope.launch {
             prefsStore.saveThemeId(theme.id)
-            cloudRepo.updateProfileFields(uid, mapOf("themeId" to theme.id.take(64)))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("themeId" to theme.id.take(64)))
         }
     }
 
-    // ==================== QUEUE, SUBSCRIPTIONS, HISTORY, ALGORITHM ====================
+    fun clearRecentSearches() {
+        _uiState.update { it.copy(recentSearches = emptyList()) }
+        viewModelScope.launch {
+            prefsStore.saveRecentSearches(emptyList())
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("recentSearches" to emptyList<String>()))
+        }
+        showToast("Cleared recent searches")
+    }
+
+    fun resetAlgorithmSignals() {
+        _uiState.update {
+            it.copy(
+                pinnedTopics = emptyList(),
+                channelWatchCounts = emptyMap(),
+                categoryWatchCounts = emptyMap(),
+                keywordWatchCounts = emptyMap()
+            )
+        }
+        viewModelScope.launch {
+            prefsStore.savePinnedTopics(emptyList())
+            prefsStore.saveWatchAffinities(emptyMap(), emptyMap(), emptyMap())
+            if (!isGuestSession) {
+                cloudRepo.updateProfileFields(uid, mapOf("pinnedTopics" to emptyList<String>()))
+            }
+        }
+        showToast("Personalization algorithm reset")
+    }
+
+    // ==================== QUEUE, HISTORY, ALGORITHM ====================
 
     fun toggleQueueItem(video: VideoItem) {
         val current = _uiState.value.savedQueue
@@ -1046,7 +1600,9 @@ class MainViewModel(
         _uiState.update { it.copy(savedQueue = updated) }
         viewModelScope.launch {
             prefsStore.saveQueue(updated)
-            if (exists) cloudRepo.removeQueueItem(uid, video.id) else cloudRepo.addQueueItem(uid, video)
+            if (!isGuestSession) {
+                if (exists) cloudRepo.removeQueueItem(uid, video.id) else cloudRepo.addQueueItem(uid, video)
+            }
         }
         showToast(if (exists) "Removed from Watch Later" else "Added to Watch Later")
     }
@@ -1055,39 +1611,9 @@ class MainViewModel(
         _uiState.update { it.copy(savedQueue = emptyList()) }
         viewModelScope.launch {
             prefsStore.saveQueue(emptyList())
-            cloudRepo.clearQueue(uid)
+            if (!isGuestSession) cloudRepo.clearQueue(uid)
         }
     }
-
-    fun toggleSubscribe(video: VideoItem) {
-        val current = _uiState.value.subscriptions
-        val rawKey = video.channelId?.takeIf { it.isNotBlank() } ?: video.channel
-        val safeKey = CloudSyncRepository.safeChannelDocId(rawKey)
-        val existing = current.firstOrNull {
-            it.id == safeKey || it.name.equals(video.channel, ignoreCase = true)
-        }
-        val updated = if (existing != null) {
-            current.filterNot { it.id == existing.id || it.name.equals(video.channel, ignoreCase = true) }
-        } else {
-            listOf(SubscribedChannel(id = safeKey, name = video.channel, avatarUrl = video.channelAvatar)) + current
-        }
-        _uiState.update { it.copy(subscriptions = updated) }
-        viewModelScope.launch {
-            prefsStore.saveSubscriptions(updated)
-            if (existing != null) {
-                cloudRepo.removeSubscription(uid, existing.id)
-            } else {
-                cloudRepo.addSubscription(
-                    uid,
-                    SubscribedChannel(id = safeKey, name = video.channel, avatarUrl = video.channelAvatar)
-                )
-            }
-        }
-        showToast(if (existing != null) "Unsubscribed from ${video.channel}" else "Subscribed to ${video.channel}")
-    }
-
-    fun isChannelSubscribed(channelName: String): Boolean =
-        _uiState.value.subscriptions.any { it.name.equals(channelName, ignoreCase = true) }
 
     fun togglePinnedTopic(topic: String) {
         val current = _uiState.value.pinnedTopics
@@ -1095,7 +1621,7 @@ class MainViewModel(
         _uiState.update { it.copy(pinnedTopics = updated) }
         viewModelScope.launch {
             prefsStore.savePinnedTopics(updated)
-            cloudRepo.updateProfileFields(uid, mapOf("pinnedTopics" to updated))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("pinnedTopics" to updated))
         }
     }
 
@@ -1111,7 +1637,7 @@ class MainViewModel(
         }
         viewModelScope.launch {
             prefsStore.saveBlockedChannels(updated)
-            cloudRepo.updateProfileFields(uid, mapOf("blockedChannels" to updated))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("blockedChannels" to updated))
         }
         showToast("Blocked $channelName from feed")
     }
@@ -1121,16 +1647,25 @@ class MainViewModel(
         _uiState.update { it.copy(blockedChannels = updated) }
         viewModelScope.launch {
             prefsStore.saveBlockedChannels(updated)
-            cloudRepo.updateProfileFields(uid, mapOf("blockedChannels" to updated))
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("blockedChannels" to updated))
         }
     }
 
     fun clearWatchHistory() {
-        _uiState.update { it.copy(watchHistory = emptyList(), watchProgress = emptyMap()) }
+        _uiState.update {
+            it.copy(
+                watchHistory = emptyList(),
+                watchProgress = emptyMap(),
+                channelWatchCounts = emptyMap(),
+                categoryWatchCounts = emptyMap(),
+                keywordWatchCounts = emptyMap()
+            )
+        }
         viewModelScope.launch {
             prefsStore.saveWatchHistory(emptyList())
             prefsStore.saveWatchProgress(emptyMap())
-            cloudRepo.clearWatchHistory(uid)
+            prefsStore.saveWatchAffinities(emptyMap(), emptyMap(), emptyMap())
+            if (!isGuestSession) cloudRepo.clearWatchHistory(uid)
         }
     }
 
@@ -1142,10 +1677,6 @@ class MainViewModel(
         _uiState.update { it.copy(showYouHub = show) }
     }
 
-    fun setShowSearchSheet(show: Boolean) {
-        _uiState.update { it.copy(showSearchSheet = show, searchSuggestions = if (!show) emptyList() else it.searchSuggestions) }
-    }
-
     fun showToast(message: String) {
         _uiState.update { it.copy(toastMessage = message) }
         viewModelScope.launch {
@@ -1155,90 +1686,171 @@ class MainViewModel(
     }
 
     private fun recordWatchHistory(item: VideoItem) {
-        val updated = listOf(item) + _uiState.value.watchHistory.filterNot { it.id == item.id }
-        _uiState.update { it.copy(watchHistory = updated.take(60)) }
+        val st = _uiState.value
+        val updated = listOf(item) + st.watchHistory.filterNot { it.id == item.id }
+
+        val updatedChannels = st.channelWatchCounts.toMutableMap()
+        val chKey = item.channel.trim()
+        if (chKey.isNotEmpty() && chKey != "Direct Link" && chKey != "YouTube") {
+            updatedChannels[chKey] = (updatedChannels[chKey] ?: 0) + 1
+        }
+
+        val updatedCategories = st.categoryWatchCounts.toMutableMap()
+        val catKey = item.category.trim()
+        if (catKey.isNotEmpty() && catKey !in setOf("For You", "Search", "Subscriptions")) {
+            updatedCategories[catKey] = (updatedCategories[catKey] ?: 0) + 1
+        }
+
+        val updatedKeywords = st.keywordWatchCounts.toMutableMap()
+        extractTopicKeywords(item.title).forEach { kw ->
+            updatedKeywords[kw] = (updatedKeywords[kw] ?: 0) + 1
+        }
+        val cappedChannels = capAffinityMap(updatedChannels, 40)
+        val cappedCategories = capAffinityMap(updatedCategories, 20)
+        val cappedKeywords = capAffinityMap(updatedKeywords, 60)
+
+        _uiState.update {
+            it.copy(
+                watchHistory = updated.take(60),
+                channelWatchCounts = cappedChannels,
+                categoryWatchCounts = cappedCategories,
+                keywordWatchCounts = cappedKeywords
+            )
+        }
         viewModelScope.launch {
             prefsStore.saveWatchHistory(updated)
-            val prev = _uiState.value.watchProgress[item.id]
-            cloudRepo.upsertWatchHistory(
-                uid = uid,
-                video = item,
-                currentSec = prev?.currentSec ?: 0L,
-                durationSec = prev?.durationSec ?: 0L
-            )
+            prefsStore.saveWatchAffinities(cappedChannels, cappedCategories, cappedKeywords)
+            if (!isGuestSession) {
+                val prev = _uiState.value.watchProgress[item.id]
+                cloudRepo.upsertWatchHistory(
+                    uid = uid,
+                    video = item,
+                    currentSec = prev?.currentSec ?: 0L,
+                    durationSec = prev?.durationSec ?: 0L
+                )
+            }
         }
     }
 
     private fun recordRecentSearch(query: String) {
-        val updated = (listOf(query) + _uiState.value.recentSearches.filterNot { it.equals(query, ignoreCase = true) }).take(20)
-        _uiState.update { it.copy(recentSearches = updated) }
+        val st = _uiState.value
+        val updated = (listOf(query) + st.recentSearches.filterNot { it.equals(query, ignoreCase = true) }).take(20)
+        val updatedKeywords = st.keywordWatchCounts.toMutableMap()
+        extractTopicKeywords(query).forEach { kw ->
+            updatedKeywords[kw] = (updatedKeywords[kw] ?: 0) + 2
+        }
+        val cappedKeywords = capAffinityMap(updatedKeywords, 60)
+        _uiState.update { it.copy(recentSearches = updated, keywordWatchCounts = cappedKeywords) }
         viewModelScope.launch {
             prefsStore.saveRecentSearches(updated)
-            cloudRepo.updateProfileFields(uid, mapOf("recentSearches" to updated))
+            prefsStore.saveWatchAffinities(st.channelWatchCounts, st.categoryWatchCounts, cappedKeywords)
+            if (!isGuestSession) cloudRepo.updateProfileFields(uid, mapOf("recentSearches" to updated))
+        }
+    }
+
+    private fun capAffinityMap(source: Map<String, Int>, maxSize: Int): Map<String, Int> {
+        if (source.size <= maxSize) return source
+        return source.entries
+            .sortedByDescending { it.value }
+            .take(maxSize)
+            .associate { it.key to it.value }
+    }
+
+    private fun extractTopicKeywords(text: String): List<String> {
+        val stopWords = setOf(
+            "the", "and", "for", "with", "from", "this", "that", "your", "you", "are",
+            "was", "have", "has", "will", "how", "what", "why", "who", "when", "where",
+            "official", "video", "videos", "song", "songs", "music", "latest", "new",
+            "full", "episode", "live", "today", "hindi", "english", "india", "indian",
+            "trailer", "status", "shorts", "short", "part", "ft", "feat", "vs", "hd", "uhd"
+        )
+        return text.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in stopWords && !it.all { ch -> ch.isDigit() } }
+            .distinct()
+            .take(8)
+    }
+
+    private fun startSponsorBlockAndProgressLoop() {
+        sponsorLoopJob?.cancel()
+        sponsorLoopJob = viewModelScope.launch {
+            while (true) {
+                delay(900L)
+                val pb = playbackState.value
+                val st = _uiState.value
+                val activeVid = st.activeVideo ?: continue
+                if (pb.mode != ActivePlaybackMode.VIDEO || !pb.isPlaying) continue
+
+                val posSec = pb.currentPositionMs / 1000f
+                val durSec = (pb.durationMs / 1000L).coerceAtLeast(0L)
+
+                if (st.mediaPrefs.sponsorBlock && st.sponsorSegments.isNotEmpty()) {
+                    val seg = st.sponsorSegments.firstOrNull { posSec >= it.startSec && posSec < (it.endSec - 0.5f) }
+                    if (seg != null) {
+                        mediaController.seekTo((seg.endSec * 1000f).toLong())
+                        showToast("Skipped ${seg.category} segment")
+                    }
+                }
+
+                val now = System.currentTimeMillis()
+                if (now - lastProgressSaveAtMs >= 4000L && posSec >= 2f) {
+                    lastProgressSaveAtMs = now
+                    saveVideoWatchProgress(activeVid.id, posSec.toLong(), durSec)
+                }
+            }
+        }
+    }
+
+    private fun saveVideoWatchProgress(videoId: String, currentSec: Long, durationSec: Long) {
+        val entry = WatchProgressEntry(currentSec = currentSec, durationSec = durationSec)
+        val updated = (_uiState.value.watchProgress + (videoId to entry)).toMutableMap()
+        if (updated.size > 150) {
+            val oldestKey = updated.entries.minByOrNull { it.value.updatedAt }?.key
+            if (oldestKey != null) updated.remove(oldestKey)
+        }
+        _uiState.update { it.copy(watchProgress = updated) }
+        viewModelScope.launch {
+            prefsStore.saveWatchProgress(updated)
+            if (!isGuestSession) {
+                cloudRepo.updateHistoryProgress(uid, videoId, currentSec, durationSec)
+            }
         }
     }
 
     private fun handlePlaybackEnded() {
         val pb = playbackState.value
+        val st = _uiState.value
         when (pb.mode) {
-            ActivePlaybackMode.MUSIC -> {
-                if (_uiState.value.musicRepeat) {
-                    seekUnifiedTo(0L)
-                    toggleUnifiedPlayPause()
-                } else {
-                    nextMusicTrack()
+            ActivePlaybackMode.VIDEO -> {
+                st.activeVideo?.let { vid ->
+                    val durSec = (pb.durationMs / 1000L).coerceAtLeast(0L)
+                    saveVideoWatchProgress(vid.id, durSec, durSec)
+                }
+                if (st.mediaPrefs.autoplayNext) {
+                    playNextRelatedVideo()
                 }
             }
-            ActivePlaybackMode.VIDEO -> {
-                if (_uiState.value.mediaPrefs.autoplayNext) {
-                    playNextRelatedVideo()
+            ActivePlaybackMode.MUSIC -> {
+                if (st.musicRepeat) {
+                    mediaController.replayCurrent()
+                } else {
+                    nextMusicTrack()
                 }
             }
             else -> Unit
         }
     }
 
-    private fun startSponsorBlockAndProgressLoop() {
-        sponsorWatchJob = viewModelScope.launch {
-            var lastSavedAt = 0L
-            while (true) {
-                val st = _uiState.value
-                val pb = playbackState.value
-                if (pb.isPlaying && pb.mode == ActivePlaybackMode.VIDEO) {
-                    val posSec = pb.currentPositionMs / 1000f
-                    if (st.mediaPrefs.sponsorBlock && st.sponsorSegments.isNotEmpty()) {
-                        val hit = st.sponsorSegments.firstOrNull { posSec >= it.startSec && posSec < it.endSec - 0.5f }
-                        if (hit != null) {
-                            seekUnifiedTo((hit.endSec * 1000L).toLong())
-                            showToast("SponsorBlock skipped ${hit.category}")
-                        }
-                    }
-                    val activeId = st.activeVideo?.id
-                    val now = System.currentTimeMillis()
-                    if (activeId != null && pb.durationMs > 10_000L && now - lastSavedAt > 8000L) {
-                        lastSavedAt = now
-                        val curSec = pb.currentPositionMs / 1000L
-                        val durSec = pb.durationMs / 1000L
-                        val entry = WatchProgressEntry(currentSec = curSec, durationSec = durSec)
-                        val updatedMap = st.watchProgress + (activeId to entry)
-                        _uiState.update { it.copy(watchProgress = updatedMap) }
-                        progressSaveJob?.cancel()
-                        progressSaveJob = launch {
-                            prefsStore.saveWatchProgress(updatedMap)
-                            cloudRepo.updateHistoryProgress(uid, activeId, curSec, durSec)
-                        }
-                    }
-                }
-                delay(500L)
-            }
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
         cloudObserveJob?.cancel()
-        sponsorWatchJob?.cancel()
+        musicLoadJob?.cancel()
+        radioLoadJob?.cancel()
+        streamLoadJob?.cancel()
+        bufferingWatchdogJob?.cancel()
         sleepTimerJob?.cancel()
+        sponsorLoopJob?.cancel()
         mediaController.release()
     }
 }
@@ -1255,4 +1867,32 @@ class MainViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
+}
+
+internal fun selectBestQualityOption(
+    qualities: List<StreamQualityOption>,
+    preferred: String
+): StreamQualityOption? {
+    if (qualities.isEmpty()) return null
+    if (preferred.equals("Auto", ignoreCase = true)) {
+        return qualities.firstOrNull { !it.isHls && it.audioUrl == null && it.height in 360..720 }
+            ?: qualities.firstOrNull { !it.isHls && it.audioUrl == null && it.height <= 720 }
+            ?: qualities.firstOrNull { it.isHls }
+            ?: qualities.firstOrNull { it.height <= 720 }
+            ?: qualities.lastOrNull()
+    }
+    val targetHeight = when {
+        preferred.contains("1080") -> 1080
+        preferred.contains("720") -> 720
+        preferred.contains("480") -> 480
+        preferred.contains("360") -> 360
+        else -> 720
+    }
+    return qualities.filter { it.height <= targetHeight }
+        .sortedWith(
+            compareByDescending<StreamQualityOption> { it.height }
+                .thenByDescending { !it.isHls && it.audioUrl == null }
+        )
+        .firstOrNull()
+        ?: qualities.lastOrNull()
 }

@@ -92,4 +92,7 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
+    // implementation(libs.androidx.browser)
+    // implementation(libs.androidx.webkit)
+    testImplementation(libs.junit)
 }

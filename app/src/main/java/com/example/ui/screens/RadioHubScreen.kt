@@ -16,37 +16,27 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,21 +45,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AcousticPresets
-import com.example.model.MediaCatalog
 import com.example.model.RadioStation
 import com.example.model.formatTimecode
 import com.example.player.ActivePlaybackMode
 import com.example.player.PlaybackSnapshot
 import com.example.ui.components.CosmicVisualizerCanvas
-import com.example.ui.components.CrystalGlassSheenBrush
 import com.example.ui.components.CrystalIconButton
 import com.example.ui.components.CrystalPill
 import com.example.ui.components.RainbowCrystalRimBrush
+import com.example.ui.components.crystalCardBorderBrush
+import com.example.ui.components.crystalGlassSheenBrush
 import com.example.ui.theme.LocalGlobalTheme
 import com.example.viewmodel.BananaPlayUiState
 
@@ -78,8 +67,7 @@ fun RadioHubScreen(
     state: BananaPlayUiState,
     orderedStations: List<RadioStation>,
     playback: PlaybackSnapshot,
-    onSelectCategory: (String) -> Unit,
-    onSearch: (String) -> Unit,
+    audioBars: FloatArray,
     onPlayStation: (RadioStation) -> Unit,
     onTogglePlay: () -> Unit,
     onNextStation: () -> Unit,
@@ -96,74 +84,16 @@ fun RadioHubScreen(
     val displayStation = state.activeRadioStation ?: orderedStations.firstOrNull()
     val isRadioPlaying = playback.mode == ActivePlaybackMode.RADIO && playback.isPlaying
 
-    var queryInput by remember(state.radioSearchQuery) { mutableStateOf(state.radioSearchQuery) }
-    var sleepIdx by remember { mutableIntStateOf(0) }
-    val sleepOptions = remember { listOf(0, 15, 30, 60) }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Radio Search Bar + Glossy Search Pill (Theme moved to You Hub)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = queryInput,
-                onValueChange = { queryInput = it },
-                placeholder = { Text(stringResource(R.string.radio_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (queryInput.isNotBlank()) {
-                        IconButton(onClick = {
-                            queryInput = ""
-                            onSearch("")
-                        }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(queryInput) }),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("radio_search_input")
-            )
-
-            CrystalPill(
-                label = stringResource(R.string.action_search),
-                selected = queryInput.isNotBlank(),
-                onClick = { onSearch(queryInput) }
-            )
-        }
-
-        // Radio Category Pill Strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(MediaCatalog.RADIO_CATEGORIES, key = { it }) { cat ->
-                CrystalPill(
-                    label = cat,
-                    selected = state.selectedRadioCategory == cat && state.radioSearchQuery.isBlank(),
-                    showDiamondsWhenSelected = true,
-                    onClick = { onSelectCategory(cat) }
-                )
-            }
-        }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ==================== LIVE FM STUDIO STAGE ====================
@@ -212,7 +142,7 @@ fun RadioHubScreen(
                                 Text(
                                     text = if (isRadioPlaying) "● LIVE ON AIR · ${displayStation?.frequency ?: "FM"}" else "LIVE FM · ${displayStation?.frequency ?: "INDIA"}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isRadioPlaying) Color(0xFF059669) else theme.accentPrimary,
+                                    color = if (isRadioPlaying) theme.liveBadgeColor else theme.accentPrimary,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
@@ -248,11 +178,80 @@ fun RadioHubScreen(
 
                         CosmicVisualizerCanvas(
                             isPlaying = isRadioPlaying,
+                            audioBars = audioBars,
                             preset = activePreset,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
                         )
+
+                        val radioError = playback.errorMessage?.takeIf { it.isNotBlank() }
+                        if (playback.mode == ActivePlaybackMode.RADIO && radioError != null) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = theme.errorContainerColor,
+                                border = BorderStroke(1.dp, theme.errorContentColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("radio_playback_error_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = theme.errorContentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = radioError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (displayStation != null) {
+                                            CrystalPill(
+                                                label = stringResource(R.string.player_retry),
+                                                selected = true,
+                                                onClick = { onPlayStation(displayStation) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Refresh,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        CrystalPill(
+                                            label = "Next Station",
+                                            selected = false,
+                                            onClick = onNextStation,
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.SkipNext,
+                                                    contentDescription = null,
+                                                    tint = theme.accentPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -274,7 +273,9 @@ fun RadioHubScreen(
                                 highlighted = true,
                                 modifier = Modifier.testTag("radio_play_pause_btn")
                             ) {
-                                if (playback.isBuffering && playback.mode == ActivePlaybackMode.RADIO) {
+                                if ((playback.isBuffering && playback.mode == ActivePlaybackMode.RADIO) ||
+                                    (state.isResolvingStream && state.activeRadioStation != null && radioError == null)
+                                ) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                                 } else {
                                     Icon(
@@ -293,8 +294,14 @@ fun RadioHubScreen(
                                 label = if (sleepActive) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
                                 selected = sleepActive,
                                 onClick = {
-                                    sleepIdx = (sleepIdx + 1) % sleepOptions.size
-                                    onCycleSleepTimer(sleepOptions[sleepIdx])
+                                    val currentMin = (state.playerSleepRemainingSec + 59) / 60
+                                    val nextMin = when {
+                                        state.playerSleepRemainingSec <= 0 -> 15
+                                        currentMin <= 15 -> 30
+                                        currentMin <= 30 -> 60
+                                        else -> 0
+                                    }
+                                    onCycleSleepTimer(nextMin)
                                 },
                                 leadingIcon = {
                                     Icon(
@@ -369,13 +376,13 @@ fun RadioHubScreen(
                         shape = RoundedCornerShape(20.dp),
                         color = Color.Transparent,
                         shadowElevation = if (isActive) 5.dp else 2.dp,
-                        border = if (isActive) BorderStroke(1.4.dp, RainbowCrystalRimBrush) else BorderStroke(1.dp, Color(0xE6FFFFFF)),
+                        border = if (isActive) BorderStroke(1.4.dp, RainbowCrystalRimBrush) else BorderStroke(1.dp, crystalCardBorderBrush(theme)),
                         modifier = Modifier.testTag("radio_station_${station.id}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(CrystalGlassSheenBrush)
+                                .background(crystalGlassSheenBrush(theme))
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)

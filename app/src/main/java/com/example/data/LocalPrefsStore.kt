@@ -29,7 +29,10 @@ data class PersistedAppState(
     val pinnedTopics: List<String> = emptyList(),
     val blockedChannels: List<String> = emptyList(),
     val favoriteRadioIds: List<String> = emptyList(),
-    val acousticPresetId: String = "8D Audio"
+    val acousticPresetId: String = "8D Audio",
+    val channelWatchCounts: Map<String, Int> = emptyMap(),
+    val categoryWatchCounts: Map<String, Int> = emptyMap(),
+    val keywordWatchCounts: Map<String, Int> = emptyMap()
 )
 
 class LocalPrefsStore(private val context: Context) {
@@ -48,6 +51,9 @@ class LocalPrefsStore(private val context: Context) {
         val BLOCKED_CHANNELS = stringPreferencesKey("blocked_channels")
         val FAV_RADIO_IDS = stringPreferencesKey("fav_radio_ids")
         val ACOUSTIC_PRESET = stringPreferencesKey("acoustic_preset")
+        val CHANNEL_WATCH_COUNTS = stringPreferencesKey("channel_watch_counts")
+        val CATEGORY_WATCH_COUNTS = stringPreferencesKey("category_watch_counts")
+        val KEYWORD_WATCH_COUNTS = stringPreferencesKey("keyword_watch_counts")
     }
 
     val savedAuthUserFlow: Flow<AuthUserInfo?> = context.bananaPlayDataStore.data.map { prefs ->
@@ -69,7 +75,10 @@ class LocalPrefsStore(private val context: Context) {
             pinnedTopics = decodeOrDefault(prefs[Keys.PINNED_TOPICS], emptyList()),
             blockedChannels = decodeOrDefault(prefs[Keys.BLOCKED_CHANNELS], emptyList()),
             favoriteRadioIds = decodeOrDefault(prefs[Keys.FAV_RADIO_IDS], emptyList()),
-            acousticPresetId = prefs[Keys.ACOUSTIC_PRESET] ?: "8D Audio"
+            acousticPresetId = prefs[Keys.ACOUSTIC_PRESET] ?: "8D Audio",
+            channelWatchCounts = decodeOrDefault(prefs[Keys.CHANNEL_WATCH_COUNTS], emptyMap()),
+            categoryWatchCounts = decodeOrDefault(prefs[Keys.CATEGORY_WATCH_COUNTS], emptyMap()),
+            keywordWatchCounts = decodeOrDefault(prefs[Keys.KEYWORD_WATCH_COUNTS], emptyMap())
         )
     }
 
@@ -125,6 +134,18 @@ class LocalPrefsStore(private val context: Context) {
 
     suspend fun saveAcousticPresetId(id: String) {
         context.bananaPlayDataStore.edit { it[Keys.ACOUSTIC_PRESET] = id }
+    }
+
+    suspend fun saveWatchAffinities(
+        channelCounts: Map<String, Int>,
+        categoryCounts: Map<String, Int>,
+        keywordCounts: Map<String, Int>
+    ) {
+        context.bananaPlayDataStore.edit { prefs ->
+            prefs[Keys.CHANNEL_WATCH_COUNTS] = json.encodeToString(channelCounts)
+            prefs[Keys.CATEGORY_WATCH_COUNTS] = json.encodeToString(categoryCounts)
+            prefs[Keys.KEYWORD_WATCH_COUNTS] = json.encodeToString(keywordCounts)
+        }
     }
 
     private inline fun <reified T> decodeOrDefault(raw: String?, fallback: T): T {

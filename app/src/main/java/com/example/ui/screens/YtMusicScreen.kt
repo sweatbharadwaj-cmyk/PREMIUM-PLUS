@@ -18,38 +18,31 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +55,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -74,10 +66,11 @@ import com.example.model.formatTimecode
 import com.example.player.ActivePlaybackMode
 import com.example.player.PlaybackSnapshot
 import com.example.ui.components.CosmicVisualizerCanvas
-import com.example.ui.components.CrystalGlassSheenBrush
 import com.example.ui.components.CrystalIconButton
 import com.example.ui.components.CrystalPill
 import com.example.ui.components.RainbowCrystalRimBrush
+import com.example.ui.components.crystalCardBorderBrush
+import com.example.ui.components.crystalGlassSheenBrush
 import com.example.ui.theme.LocalGlobalTheme
 import com.example.viewmodel.BananaPlayUiState
 
@@ -85,9 +78,7 @@ import com.example.viewmodel.BananaPlayUiState
 fun YtMusicScreen(
     state: BananaPlayUiState,
     playback: PlaybackSnapshot,
-    onSelectPlatform: (String) -> Unit,
-    onSelectMood: (String) -> Unit,
-    onSearch: (String) -> Unit,
+    audioBars: FloatArray,
     onPlayTrack: (VideoItem) -> Unit,
     onWatchVideo: (VideoItem) -> Unit,
     onTogglePlay: () -> Unit,
@@ -110,91 +101,18 @@ fun YtMusicScreen(
     val isMusicPlaying = playback.mode == ActivePlaybackMode.MUSIC && playback.isPlaying
     val displayTrack = state.activeMusicTrack ?: state.musicTracks.firstOrNull()
 
-    var queryInput by remember(state.musicSearchQuery) { mutableStateOf(state.musicSearchQuery) }
     var showLyrics by remember { mutableStateOf(false) }
-    var sleepIdx by remember { mutableIntStateOf(0) }
-    val sleepOptions = remember { listOf(0, 15, 30, 60) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Header + Inline Music Search (Theme moved to You Hub)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = queryInput,
-                onValueChange = { queryInput = it },
-                placeholder = { Text(stringResource(R.string.music_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (queryInput.isNotBlank()) {
-                        IconButton(onClick = {
-                            queryInput = ""
-                            onSearch("")
-                        }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(queryInput) }),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("music_search_input")
-            )
-
-            CrystalPill(
-                label = stringResource(R.string.action_search),
-                selected = queryInput.isNotBlank(),
-                onClick = { onSearch(queryInput) }
-            )
-        }
-
-        // Honest YouTube Music Hub Switcher (Crystal Music, Podcasts, Devotional, Focus & Lo-Fi)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(MediaCatalog.MUSIC_PLATFORM_HUBS, key = { it.id }) { hub ->
-                CrystalPill(
-                    label = hub.name,
-                    selected = state.selectedMusicPlatform == hub.id,
-                    showDiamondsWhenSelected = true,
-                    onClick = { onSelectPlatform(hub.id) },
-                    modifier = Modifier.testTag("music_hub_${hub.id}")
-                )
-            }
-        }
-
-        // Mood Strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(activeHub.moods, key = { it }) { mood ->
-                CrystalPill(
-                    label = mood,
-                    selected = state.selectedMusicMood == mood && state.musicSearchQuery.isBlank(),
-                    showDiamondsWhenSelected = true,
-                    onClick = { onSelectMood(mood) }
-                )
-            }
-        }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ==================== COSMIC MUSIC STAGE ====================
@@ -227,14 +145,25 @@ fun YtMusicScreen(
                                 modifier = Modifier
                                     .size(72.dp)
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFFF1F5F9)),
+                                    .background(theme.thumbPlaceholderColor),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (displayTrack != null) {
+                                    val initialStageThumb = remember(displayTrack.id, displayTrack.thumbnail) {
+                                        normalizeMusicThumbUrl(displayTrack.thumbnail, displayTrack.fallbackThumbnail)
+                                    }
+                                    var stageThumb by remember(displayTrack.id, initialStageThumb) {
+                                        mutableStateOf(initialStageThumb)
+                                    }
                                     AsyncImage(
-                                        model = displayTrack.thumbnail,
+                                        model = stageThumb,
                                         contentDescription = displayTrack.title,
                                         contentScale = ContentScale.Crop,
+                                        onError = {
+                                            if (stageThumb != displayTrack.fallbackThumbnail) {
+                                                stageThumb = displayTrack.fallbackThumbnail
+                                            }
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
@@ -243,8 +172,13 @@ fun YtMusicScreen(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
+                                val moodOrSearch = if (state.musicSearchQuery.isNotBlank()) {
+                                    "Search: ${state.musicSearchQuery}"
+                                } else {
+                                    state.selectedMusicMood
+                                }
                                 Text(
-                                    text = "${activeHub.name} · ${activePreset.label}",
+                                    text = "${activeHub.name} · $moodOrSearch · ${activePreset.label}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = theme.accentPrimary,
                                     fontWeight = FontWeight.Bold
@@ -269,11 +203,95 @@ fun YtMusicScreen(
                         // Live Cosmic Frequency Bars
                         CosmicVisualizerCanvas(
                             isPlaying = isMusicPlaying,
+                            audioBars = audioBars,
                             preset = activePreset,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
                         )
+
+                        val musicError = playback.errorMessage?.takeIf { it.isNotBlank() }
+                        if (playback.mode == ActivePlaybackMode.MUSIC && musicError != null) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = theme.errorContainerColor,
+                                border = BorderStroke(1.dp, theme.errorContentColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("music_playback_error_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = theme.errorContentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = musicError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = theme.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (displayTrack != null) {
+                                            CrystalPill(
+                                                label = stringResource(R.string.player_retry),
+                                                selected = true,
+                                                onClick = { onPlayTrack(displayTrack) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Refresh,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        CrystalPill(
+                                            label = "Next",
+                                            selected = false,
+                                            onClick = onNextTrack,
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.SkipNext,
+                                                    contentDescription = null,
+                                                    tint = theme.accentPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        )
+                                        if (displayTrack != null) {
+                                            CrystalPill(
+                                                label = "Watch Video",
+                                                selected = false,
+                                                onClick = { onWatchVideo(displayTrack) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Movie,
+                                                        contentDescription = null,
+                                                        tint = theme.textPrimary,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         // Progress Slider (when music active)
                         if (playback.mode == ActivePlaybackMode.MUSIC && playback.durationMs > 0L) {
@@ -326,7 +344,9 @@ fun YtMusicScreen(
                                 highlighted = true,
                                 modifier = Modifier.testTag("music_play_pause_btn")
                             ) {
-                                if (playback.isBuffering && playback.mode == ActivePlaybackMode.MUSIC) {
+                                if ((playback.isBuffering && playback.mode == ActivePlaybackMode.MUSIC) ||
+                                    (state.isResolvingStream && state.activeMusicTrack != null && musicError == null)
+                                ) {
                                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                                 } else {
                                     Icon(
@@ -372,8 +392,14 @@ fun YtMusicScreen(
                                 label = if (sleepActive) formatTimecode(state.playerSleepRemainingSec.toLong()) else "Sleep",
                                 selected = sleepActive,
                                 onClick = {
-                                    sleepIdx = (sleepIdx + 1) % sleepOptions.size
-                                    onCycleSleepTimer(sleepOptions[sleepIdx])
+                                    val currentMin = (state.playerSleepRemainingSec + 59) / 60
+                                    val nextMin = when {
+                                        state.playerSleepRemainingSec <= 0 -> 15
+                                        currentMin <= 15 -> 30
+                                        currentMin <= 30 -> 60
+                                        else -> 0
+                                    }
+                                    onCycleSleepTimer(nextMin)
                                 },
                                 leadingIcon = {
                                     Icon(
@@ -398,7 +424,7 @@ fun YtMusicScreen(
                         if (showLyrics) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = Color(0xFFF8FAFC),
+                                color = theme.glassBg,
                                 border = BorderStroke(1.dp, theme.glassBorder)
                             ) {
                                 Column(
@@ -412,12 +438,14 @@ fun YtMusicScreen(
                                         state.isLyricsLoading -> Text("Fetching lyrics…", style = MaterialTheme.typography.bodySmall, color = theme.textSecondary)
                                         state.syncedLyrics.isNotEmpty() -> {
                                             val activeIdx = state.syncedLyrics.indexOfLast { it.timeMs <= playback.currentPositionMs }
-                                            state.syncedLyrics.take(16).forEachIndexed { idx, line ->
+                                            val windowStart = if (activeIdx > 4) (activeIdx - 3).coerceAtMost((state.syncedLyrics.size - 16).coerceAtLeast(0)) else 0
+                                            state.syncedLyrics.drop(windowStart).take(16).forEachIndexed { offset, line ->
+                                                val actualIdx = windowStart + offset
                                                 Text(
                                                     text = line.text,
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (idx == activeIdx) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (idx == activeIdx) theme.accentPrimary else theme.textSecondary,
+                                                    fontWeight = if (actualIdx == activeIdx) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (actualIdx == activeIdx) theme.accentPrimary else theme.textSecondary,
                                                     modifier = Modifier.clickable { onSeekTo(line.timeMs) }
                                                 )
                                             }
@@ -500,25 +528,36 @@ fun YtMusicScreen(
                         shape = RoundedCornerShape(20.dp),
                         color = Color.Transparent,
                         shadowElevation = if (isCurrent) 5.dp else 2.dp,
-                        border = if (isCurrent) BorderStroke(1.4.dp, RainbowCrystalRimBrush) else BorderStroke(1.dp, Color(0xE6FFFFFF)),
+                        border = if (isCurrent) BorderStroke(1.4.dp, RainbowCrystalRimBrush) else BorderStroke(1.dp, crystalCardBorderBrush(theme)),
                         modifier = Modifier.testTag("music_track_${track.id}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(CrystalGlassSheenBrush)
+                                .background(crystalGlassSheenBrush(theme))
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            val initialRowThumb = remember(track.id, track.thumbnail) {
+                                normalizeMusicThumbUrl(track.thumbnail, track.fallbackThumbnail)
+                            }
+                            var rowThumb by remember(track.id, initialRowThumb) {
+                                mutableStateOf(initialRowThumb)
+                            }
                             AsyncImage(
-                                model = track.thumbnail,
+                                model = rowThumb,
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,
+                                onError = {
+                                    if (rowThumb != track.fallbackThumbnail) {
+                                        rowThumb = track.fallbackThumbnail
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFFF1F5F9))
+                                    .background(theme.thumbPlaceholderColor)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -547,5 +586,15 @@ fun YtMusicScreen(
                 }
             }
         }
+    }
+}
+
+private fun normalizeMusicThumbUrl(url: String, fallback: String): String {
+    val raw = url.trim()
+    return when {
+        raw.startsWith("https://") -> raw
+        raw.startsWith("//") -> "https:$raw"
+        raw.startsWith("http://") -> raw.replaceFirst("http://", "https://")
+        else -> fallback
     }
 }
